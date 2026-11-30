@@ -209,7 +209,7 @@ impl Store {
         }
         let mut sc = Scene::empty(name);
         sc.palette = palette.to_vec();
-        sc.objects = objects.iter().zip(meshes).map(|(o, m)| Object { name: o.name.clone(), mesh: m, extra: o.extra.clone(), ghost: false }).collect();
+        sc.objects = objects.iter().zip(meshes).map(|(o, m)| Object { name: o.name.clone(), mesh: m, extra: o.extra.clone(), ghost: false, emit_k: 1.0 }).collect();
         let body = json::stringify(&Json::Arr(sc.objects.iter().map(|o| o.mesh.to_json()).collect()), false);
         let id = hash(&body);
         if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {

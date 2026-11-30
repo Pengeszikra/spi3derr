@@ -7,6 +7,10 @@ starting with **/** is a command. ↑ ↓ in an empty box bring back earlier lin
 |---|---|
 | `/l name`, `/load name` | Load a scene: a built-in one, one of the model library [3draft-models](https://github.com/Pengeszikra/3draft-models) (part of the name is enough), or a `.3draft` / `.scene.json` file. `/l` alone opens the **scene list**: type to find, ↑ ↓ PgUp PgDn, Enter opens, Esc closes. The library is fetched with `curl` and kept (`~/.cache/spi3derr/3draft-models`), so a scene seen once opens offline; `SPI3DERR_LIBRARY=dir` uses a local checkout |
 | `/merge name` | Add a scene's objects to this one (`/merge` alone: the scene list) |
+| `/play`, `/play 0.5` … `/play 8` | A **story** (`/l story`, the stories of the model library, or a Spider Build file): play / pause, or play at that speed. Animated stories play their film: the objects move, the lamps pulse, the recorded camera drives the view and the captions run under the picture |
+| `/seek seconds`, `/chapter [n]` | The story: go to a moment; go to chapter n (`/chapter` alone lists them). **← →** the chapter before / after, **Home** / **End** the beginning / the end |
+| `/cam` | The story's camera on / off (moving the camera yourself lets it go) |
+| `/leave` | Leave the story: what stands at that moment stays, as ordinary objects to edit |
 | `/new [name]` | An empty scene |
 | `/w [file]`, `/save` | Save the scene as a 3Draft scene file (the file it came from, else `name.3draft`) |
 | `/ls` | The objects' names |

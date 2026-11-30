@@ -132,6 +132,7 @@ fn glow_lights(scene: &Scene, pal: &HashMap<String, Material>, look: &Look) -> V
                     v
                 }
             };
+            let emit = emit * o.emit_k;
             if emit < 0.05 || f.v.len() < 3 {
                 continue;
             }
@@ -335,6 +336,7 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
                     v
                 }
             };
+            let emit = emit * o.emit_k;
             let sel = look.active == Some(oi) && look.faces.contains(&fi);
             let mut c = if special && mode == 0 && !sel {
                 let metal = f.mat.as_deref().and_then(|m| pal.get(m)).map(|m| m.metal).unwrap_or(0.0);

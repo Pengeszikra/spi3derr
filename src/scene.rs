@@ -86,11 +86,13 @@ pub struct Object {
     pub extra: Vec<(String, Json)>,
     /// O: the pointer sees through it; / shows one alone (not saved)
     pub ghost: bool,
+    /// a story's emission channel: its emitting faces glow this much (pulsing lamps; 1 otherwise, not saved)
+    pub emit_k: f64,
 }
 
 impl Object {
     pub fn new(name: &str, mesh: Mesh) -> Object {
-        Object { name: name.into(), mesh, extra: vec![], ghost: false }
+        Object { name: name.into(), mesh, extra: vec![], ghost: false, emit_k: 1.0 }
     }
 }
 
@@ -125,11 +127,13 @@ pub struct Scene {
     /// the file's `view`: the light on (else only what glows shows), and glow (emitting faces light what is near them)
     pub light: bool,
     pub glow: bool,
+    /// a story (a Spider Build file): the scene is its moment; the player is in app.rs
+    pub story: Option<std::sync::Arc<crate::story::Story>>,
 }
 
 impl Scene {
     pub fn empty(name: &str) -> Scene {
-        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None, light: true, glow: false }
+        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None, light: true, glow: false, story: None }
     }
     pub fn material(&self, name: &str) -> Option<&Material> {
         self.palette.iter().find(|m| m.name == name)
@@ -163,6 +167,14 @@ impl Scene {
     }
 
     pub fn from_json(s: &Json, file: &str) -> Result<Scene, String> {
+        if crate::story::is_story(s) {
+            // a story: its first moment, with the story kept for the player
+            let st = crate::story::Story::from_json(s)?;
+            let mut sc = st.scene_at(0.0);
+            sc.file = None;
+            sc.story = Some(std::sync::Arc::new(st));
+            return Ok(sc);
+        }
         if !matches!(s, Json::Obj(_)) {
             return Err(format!("{file}: not a scene (an object was expected)"));
         }
@@ -183,7 +195,7 @@ impl Scene {
         let view = s.get("view");
         let (light, glow) = (view.get("light").bool().unwrap_or(true), view.get("glow").bool().unwrap_or(false));
         if starship {
-            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow });
+            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow, story: None });
         }
         let mut protos: HashMap<String, Mesh> = HashMap::new();
         for (k, p) in s.get("prototypes").obj() {
@@ -204,9 +216,9 @@ impl Scene {
             let Some(mesh) = mesh else { continue };
             let extra = o.obj().iter().filter(|(k, _)| !matches!(k.as_str(), "name" | "mesh" | "proto" | "at" | "scale" | "rot" | "mats" | "color")).cloned().collect();
             let name = o.get("name").str().map(String::from).unwrap_or_else(|| format!("object {}", n + 1));
-            objects.push(Object { name, mesh, extra, ghost: false });
+            objects.push(Object { name, mesh, extra, ghost: false, emit_k: 1.0 });
         }
-        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()), light, glow })
+        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()), light, glow, story: None })
     }
 
     pub fn load(path: &str) -> Result<Scene, String> {
@@ -260,7 +272,7 @@ pub fn short_name(path: &str) -> String {
 }
 
 /// A starship scene's objects as points from its start eye; brightness: how big they look, spread per kind (5%…95%).
-fn load_sky(s: &Json, palette: &[Material]) -> Sky {
+pub(crate) fn load_sky(s: &Json, palette: &[Material]) -> Sky {
     let start = s.get("start");
     let eye = start.get("eye").vec3().unwrap_or([0.0; 3]);
     let mut pts: Vec<(SkyPoint, f64, bool)> = vec![];

@@ -185,6 +185,22 @@ pub struct Picker {
     pub merge: bool,
 }
 
+/// The story player (a Spider Build file is open): the playhead, play / pause, the speed, the recorded camera.
+pub struct Player {
+    pub story: std::sync::Arc<crate::story::Story>,
+    /// the playhead, ms
+    pub t: f64,
+    pub playing: bool,
+    /// 0.5–8×
+    pub speed: f64,
+    /// the recorded camera drives the view (moving the camera yourself lets go; /cam takes it back)
+    pub cam: bool,
+    /// the camera as the story put it last (anything else: the user moved it)
+    last_cam: Option<Cam>,
+    /// the construction step the objects show, and whether the story moves them (then every frame is a new pose)
+    shown: Option<usize>,
+}
+
 /// What a background job (the network) brings back.
 pub enum Job {
     Catalogue(Result<(Vec<Entry>, &'static str), String>),
@@ -245,6 +261,7 @@ pub struct App {
     pub size: (usize, usize),
     pub started: Instant,
     pub picker: Option<Picker>,
+    pub player: Option<Player>,
     /// the camera is moving: the picture is drawn without the supersampling (main.rs sets it)
     pub fast: bool,
     /// the model library's catalogue, once it came, and where from (online, offline, local)
@@ -316,6 +333,7 @@ impl App {
             size: (100, 30),
             started: Instant::now(),
             picker: None,
+            player: None,
             fast: false,
             library: None,
             library_state: String::new(),
@@ -323,6 +341,11 @@ impl App {
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         a.fit();
+        if a.scene.story.is_some() {
+            // (a story from the command line: the player starts as with /l)
+            let s = a.scene.clone();
+            a.set_scene(s);
+        }
         a
     }
 
@@ -379,7 +402,11 @@ impl App {
 
     /// Time passes: the camera flies with its speed (round the target when there is one).
     pub fn tick(&mut self, dt: f64) -> bool {
+        let story = self.story_tick(dt);
         let moving = self.vel.iter().any(|v| *v != 0.0);
+        if story && !moving && self.target.is_none() {
+            return true;
+        }
         if !moving {
             if let Some(t) = self.target.and_then(|t| self.tgt_pos(t)) {
                 // (the target moved: keep looking at it)
@@ -1572,7 +1599,7 @@ impl App {
 
     /// Something is on its way (the main loop then wakes up often).
     pub fn busy(&self) -> bool {
-        !self.jobs.is_empty() || self.picker.is_some()
+        !self.jobs.is_empty() || self.picker.is_some() || self.playing()
     }
 
     /// The entries of the list: the built-in models, then the library's.
@@ -1726,6 +1753,66 @@ impl App {
         let arg = rest.join(" ");
         match cmd {
             "" => self.note("/l scene · /w [file] · /new · /store … · /rot deg [x|y|z] · /md file · /help [word] · /q — /help commands"),
+            "play" => {
+                let Some(p) = self.player.as_mut() else {
+                    return self.note("no story is open: /l story (the stories of the model library)");
+                };
+                if let Ok(v) = arg.trim().trim_end_matches(['x', '×']).parse::<f64>() {
+                    p.speed = v.clamp(0.5, 8.0);
+                    p.playing = true;
+                } else if !arg.trim().is_empty() {
+                    return self.note("/play, or /play with a speed: 0.5 … 8");
+                } else {
+                    p.playing = !p.playing;
+                }
+                if p.playing && p.t >= p.story.duration {
+                    p.t = 0.0;
+                }
+                let s = format!("{} {}×", if p.playing { "▶ playing" } else { "❚❚ paused" }, p.speed);
+                self.note(s);
+            }
+            "seek" => {
+                if self.player.is_none() {
+                    return self.note("no story is open: /l story");
+                }
+                match arg.trim().parse::<f64>() {
+                    Ok(s) => {
+                        self.story_seek(s * 1000.0);
+                        self.note(format!("story at {s} s"));
+                    }
+                    Err(_) => self.note("the moment in seconds, e.g. /seek 12"),
+                }
+            }
+            "chapter" | "ch" => {
+                let Some(p) = self.player.as_ref() else {
+                    return self.note("no story is open: /l story");
+                };
+                let st = p.story.clone();
+                match arg.trim().parse::<usize>() {
+                    Ok(n) if n >= 1 && n <= st.chapters.len() => {
+                        self.story_seek(st.chapters[n - 1].start);
+                        self.note(st.chapters[n - 1].title.clone());
+                    }
+                    _ => self.note(st.chapters.iter().enumerate().map(|(i, c)| format!("{} {}", i + 1, c.title)).collect::<Vec<_>>().join(" · ")),
+                }
+            }
+            "cam" => {
+                let Some(p) = self.player.as_mut() else {
+                    return self.note("no story is open: /l story");
+                };
+                p.cam = !p.cam;
+                p.last_cam = None;
+                let on = p.cam;
+                self.story_frame(false);
+                self.note(if on { "the story's camera" } else { "camera free" });
+            }
+            "leave" => {
+                if self.player.take().is_none() {
+                    return self.note("no story is open");
+                }
+                self.scene.story = None;
+                self.note("story left: what stands now stays, as ordinary objects");
+            }
             "l" | "load" | "merge" => {
                 if arg.is_empty() {
                     return self.open_picker(cmd == "merge");
@@ -1947,6 +2034,7 @@ impl App {
     }
 
     pub fn set_scene(&mut self, s: Scene) {
+        self.player = s.story.clone().map(|story| Player { story, t: 0.0, playing: true, speed: 1.0, cam: true, last_cam: None, shown: None });
         let info = if let Some(sky) = &s.sky { format!("{}: {} sky objects (seen from its start)", s.name, sky.points.iter().filter(|p| !p.name.is_empty()).count()) } else { format!("{}: {} objects, {} faces", s.name, s.objects.len(), s.face_count()) };
         self.scene = s;
         self.edit = None;
@@ -1961,6 +2049,83 @@ impl App {
         self.fit();
         self.dirty = true;
         self.note(info);
+        if let Some(p) = &self.player {
+            let s = &p.story;
+            let info = format!("story {}: {:.0} s, {} chapters · /play [speed 0.5–8] · /seek s · ← → chapters · /cam · /leave", s.title, s.duration / 1000.0, s.chapters.len());
+            // the flying steps from the finished model's size (a sky round it does not set them)
+            let end = s.objects_at(s.duration);
+            let r = end.iter().filter(|o| !o.mesh.positions.is_empty()).map(|o| o.mesh.bounds()).reduce(|a, b| crate::mesh::Bounds::union(&a, &b)).map(|b| b.radius).unwrap_or(1.0);
+            self.unit = r.max(0.05) * 0.05;
+            self.story_frame(true);
+            self.note(info);
+        }
+    }
+
+    // ---- the story player
+
+    /// The scene and (when it follows) the camera at the playhead.
+    fn story_frame(&mut self, force: bool) {
+        let Some(p) = self.player.as_mut() else { return };
+        let st = p.story.clone();
+        let t = p.t;
+        let step = st.step_index(t);
+        if force || p.shown != Some(step) || st.animated() {
+            p.shown = Some(step);
+            self.scene.objects = st.objects_at(t);
+            self.frame = None;
+        }
+        let p = self.player.as_mut().unwrap();
+        if p.cam {
+            if p.last_cam.is_some_and(|c| c != self.cam) {
+                p.cam = false; // (moved by hand: the story's camera lets go)
+                self.note("camera free: /cam follows the story again");
+                return;
+            }
+            let pose = st.camera_at(t);
+            let c = Cam { eye: pose.eye, yaw: pose.yaw * DEG, pitch: -pose.pitch * DEG, fov: pose.fov.map(|f| f * DEG).unwrap_or(self.cam.fov) };
+            self.cam = c;
+            self.player.as_mut().unwrap().last_cam = Some(c);
+        }
+        self.dirty = true;
+    }
+
+    /// Moves the playhead by `dt` seconds of the clock (× the speed); true when something changed.
+    fn story_tick(&mut self, dt: f64) -> bool {
+        let Some(p) = self.player.as_mut() else { return false };
+        if !p.playing {
+            return false;
+        }
+        p.t += dt * 1000.0 * p.speed;
+        if p.t >= p.story.duration {
+            p.t = p.story.duration;
+            p.playing = false;
+        }
+        self.story_frame(false);
+        true
+    }
+
+    pub fn playing(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.playing)
+    }
+
+    fn story_seek(&mut self, t: f64) {
+        let Some(p) = self.player.as_mut() else { return };
+        p.t = t.clamp(0.0, p.story.duration);
+        self.story_frame(true);
+    }
+
+    /// The chapter `d` away from the playhead's (−1: the one before, or this one's start when well into it).
+    fn story_chapter(&mut self, d: i64) {
+        let Some(p) = self.player.as_ref() else { return };
+        let st = p.story.clone();
+        if st.chapters.is_empty() {
+            return;
+        }
+        let cur = st.chapter_at(p.t).unwrap_or(0) as i64;
+        let into = p.t - st.chapters[cur as usize].start;
+        let to = if d < 0 && into > 1500.0 { cur } else { (cur + d).clamp(0, st.chapters.len() as i64 - 1) } as usize;
+        self.story_seek(st.chapters[to].start);
+        self.note(st.chapters[to].title.clone());
     }
 
     // ---- input
@@ -2163,6 +2328,13 @@ impl App {
                 self.note(if self.scene.glow { "glow on: emitting faces light what is near them" } else { "glow off" });
             }
             Key::Char('q') => self.enter_edit(),
+            Key::Left if self.player.is_some() => self.story_chapter(-1),
+            Key::Right if self.player.is_some() => self.story_chapter(1),
+            Key::Home if self.player.is_some() => self.story_seek(0.0),
+            Key::End if self.player.is_some() => {
+                let d = self.player.as_ref().map(|p| p.story.duration).unwrap_or(0.0);
+                self.story_seek(d);
+            }
             Key::Left => self.turn(-5.0 * DEG, 0.0),
             Key::Right => self.turn(5.0 * DEG, 0.0),
             Key::Up => self.turn(0.0, 5.0 * DEG),
@@ -2477,8 +2649,8 @@ mod tests {
         assert!(a.picker.is_some());
         wait_jobs(&mut a);
         let all = a.picker_entries();
-        assert_eq!(all.len(), MODELS.len() + 12);
-        assert!(a.library_state.contains("12 library scenes"));
+        assert_eq!(all.len(), MODELS.len() + 13);
+        assert!(a.library_state.contains("13 library scenes"));
         let g = a.draw(100, 32);
         let text = crate::view::lines_of(&g).join("\n");
         assert!(text.contains("load a scene") && text.contains("LARK test lander") && text.contains("globe"));
@@ -2525,6 +2697,46 @@ mod tests {
         assert!(a.store.remove("lib:lark-test").is_err(), "the library is not ours to remove");
         let g = a.draw(100, 32);
         assert!(crate::view::lines_of(&g).join("\n").contains("library"));
+    }
+
+    #[test]
+    fn a_story_plays_seeks_jumps_chapters_and_leaves() {
+        let mut a = app("story:example");
+        let p = a.player.as_ref().expect("a story is open");
+        assert!(p.playing && p.cam && p.speed == 1.0);
+        assert!(a.scene.objects.is_empty(), "nothing is built at 0 s");
+        // the clock: 1.5 s later the block stands, and the story's camera is the view
+        a.tick(1.5);
+        assert_eq!(a.scene.objects.len(), 1);
+        let want = a.player.as_ref().unwrap().story.camera_at(1500.0).eye;
+        assert!((a.cam.eye[0] - want[0]).abs() < 1e-9 && want[0] < 4.0, "on its way round: {:?}", a.cam.eye);
+        // /play 4: four times as fast; the move at 4 s comes after 0.7 s of the clock
+        a.command("/play 4");
+        a.tick(0.7);
+        assert!(a.scene.objects[0].mesh.bounds().center[0] > 1.5);
+        a.command("/play");
+        assert!(!a.playing());
+        a.command("/seek 8");
+        assert!(a.scene.objects.is_empty(), "removed at 7 s");
+        a.key(Key::Home);
+        assert_eq!(a.player.as_ref().unwrap().t, 0.0);
+        let g = a.draw(100, 30);
+        let text = crate::view::lines_of(&g).join("\n");
+        assert!(text.contains("0.0 / 9.0 s") && text.contains("This nine-second example"), "the status and the caption");
+        // moving the camera by hand lets the story's camera go
+        a.command("/play");
+        a.turn(0.3, 0.0);
+        a.tick(0.1);
+        assert!(!a.player.as_ref().unwrap().cam);
+        a.command("/cam");
+        assert!(a.player.as_ref().unwrap().cam);
+        // played to the end it stops; /leave keeps what stands as ordinary objects
+        a.command("/seek 5");
+        a.command("/leave");
+        assert!(a.player.is_none() && a.scene.story.is_none());
+        assert_eq!(a.scene.objects.len(), 1);
+        a.command("/play 2");
+        assert!(matches!(&a.line, Line::Note { text, .. } if text.contains("no story")));
     }
 
     #[test]

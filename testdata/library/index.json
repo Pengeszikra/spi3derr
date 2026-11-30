@@ -83,6 +83,12 @@
    "label": "A story (no objects)",
    "file": "lark-test.3draft",
    "kind": "story"
+  },
+  {
+   "value": "story:example",
+   "label": "Story: independent tracks example",
+   "file": "story-example.3draft",
+   "kind": "story"
   }
  ]
 }

@@ -25,6 +25,7 @@ mod mesh;
 mod render;
 mod scene;
 mod store;
+mod story;
 mod term;
 mod view;
 
@@ -143,7 +144,7 @@ fn run(mut a: app::App) {
                 a.dirty = true;
             }
         }
-        let fast = a.vel.iter().any(|v| *v != 0.0);
+        let fast = a.vel.iter().any(|v| *v != 0.0) || a.playing();
         if a.fast && !fast {
             a.dirty = true; // (stopped: once more, sharp)
         }

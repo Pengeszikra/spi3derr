@@ -202,6 +202,9 @@ impl App {
         if sw > 0 {
             self.store_pane(&mut g, sw, rows - 1);
         }
+        if self.player.is_some() {
+            self.captions(&mut g, sw, pw, ph);
+        }
         if !self.zen {
             self.status_line(&mut g, sw, ph);
         }
@@ -417,7 +420,8 @@ impl App {
         }
         // the cursor, as in spider-paint (3Draft's crosshair): a ring and a cross lying on the surface under the pointer (or
         // the middle), turned to the face; over nothing (or a star) a small cross on the screen
-        if !self.zen {
+        // (not over a story's film while its camera drives the view)
+        if !self.zen && !self.player.as_ref().is_some_and(|p| p.cam) {
             let on = self.aim_hit().filter(|h| h.0 >= 0).and_then(|(o, f, p)| {
                 let ob = self.scene.objects.get(o as usize)?;
                 let face = ob.mesh.faces.get(f as usize)?;
@@ -459,6 +463,37 @@ impl App {
         }
     }
 
+    /// A story's captions at the moment, under the picture (wrapped, the newest lines kept), large enough to read.
+    fn captions(&self, g: &mut Grid, x0: usize, w: usize, bottom: usize) {
+        let Some(p) = &self.player else { return };
+        let width = w.saturating_sub(8).max(10);
+        let mut lines: Vec<(String, bool)> = vec![];
+        for c in p.story.cues_at(p.t) {
+            let chapter = c.channel == "chapter";
+            let mut line = String::new();
+            for word in c.text.split_whitespace() {
+                if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+                    lines.push((std::mem::take(&mut line), chapter));
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(word);
+            }
+            if !line.is_empty() {
+                lines.push((line, chapter));
+            }
+        }
+        let keep = lines.len().saturating_sub(5);
+        let lines = &lines[keep..];
+        for (i, (l, chapter)) in lines.iter().enumerate() {
+            let y = (bottom + i).saturating_sub(lines.len() + 1);
+            let n = l.chars().count() + 2;
+            let x = x0 + w.saturating_sub(n) / 2;
+            g.text(x, y, &format!(" {l} "), if *chapter { [230, 196, 120] } else { TEXT }, [10, 12, 16], n);
+        }
+    }
+
     fn status_line(&self, g: &mut Grid, x0: usize, y: usize) {
         let w = g.w - x0;
         g.fill(x0, y, w, 1, BAR);
@@ -480,6 +515,17 @@ impl App {
                 Mode::Faces => "faces",
             };
             format!("edit {name} · 1 2 3: {mode} · {} selected · A all · G move · R turn · S size · E push out · F fill · N flip · ⇧X delete · ⇧WASDRF fly · Q leave", e.sel.count(e.mode))
+        } else if let Some(p) = &self.player {
+            let st = &p.story;
+            let ch = st.chapter_at(p.t).map(|i| format!(" · {}", st.chapters[i].title)).unwrap_or_default();
+            format!(
+                "{} {:.1} / {:.1} s · {}×{ch} · /play [0.5–8] · ← → chapter · /seek s · {} · /leave",
+                if p.playing { "▶" } else { "❚❚" },
+                p.t / 1000.0,
+                st.duration / 1000.0,
+                p.speed,
+                if p.cam { "story camera (/cam)" } else { "camera free (/cam)" }
+            )
         } else {
             let v = self.vel;
             let vlen = len(v);

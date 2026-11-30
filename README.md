@@ -29,6 +29,8 @@ kept for offline use.
 
 ![The scene list](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/list.png)
 
+**Stories.** `/l story` opens Spider Paint's recorded builds and animated films (LARK–4C / Last Light): **`/play`**, **`/play 1` … `/play 8`** for the speed, `/seek`, **← →** chapters, the story's camera and its captions; `/leave` keeps what stands.
+
 **Light and glow.** Materials with metal, roughness, alpha and emit. Emitting faces light what is near them (**C**), and
 with the light off (**L**) only what glows shows.
 
