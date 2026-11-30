@@ -1,0 +1,88 @@
+{
+ "format": "3draft-models",
+ "version": 1,
+ "about": "spi3derr's test copy of the model library (the models that used to be built in; tests set SPI3DERR_LIBRARY here)",
+ "scenes": [
+  {
+   "value": "bridge",
+   "label": "bridge",
+   "file": "bridge.scene.json",
+   "kind": "scene",
+   "bytes": 26446
+  },
+  {
+   "value": "human",
+   "label": "human",
+   "file": "human.scene.json",
+   "kind": "scene",
+   "bytes": 16792
+  },
+  {
+   "value": "betterman",
+   "label": "betterman",
+   "file": "betterman.scene.json",
+   "kind": "scene",
+   "bytes": 77620
+  },
+  {
+   "value": "mechanics",
+   "label": "mechanics",
+   "file": "mechanics.scene.json",
+   "kind": "scene",
+   "bytes": 13985
+  },
+  {
+   "value": "station-screen",
+   "label": "station-screen",
+   "file": "station-screen.scene.json",
+   "kind": "scene",
+   "bytes": 2468
+  },
+  {
+   "value": "service-droid",
+   "label": "service-droid",
+   "file": "service-droid.scene.json",
+   "kind": "scene",
+   "bytes": 441946
+  },
+  {
+   "value": "command-bridge",
+   "label": "command-bridge",
+   "file": "command-bridge.scene.json",
+   "kind": "scene",
+   "bytes": 455569
+  },
+  {
+   "value": "tr74",
+   "label": "tr74",
+   "file": "tr74.scene.json",
+   "kind": "scene",
+   "bytes": 303570
+  },
+  {
+   "value": "ex27",
+   "label": "ex27",
+   "file": "ex27.scene.json",
+   "kind": "scene",
+   "bytes": 251093
+  },
+  {
+   "value": "lark-test",
+   "label": "LARK test lander",
+   "file": "lark-test.3draft",
+   "kind": "scene"
+  },
+  {
+   "value": "dock",
+   "label": "Dockhand",
+   "file": "sub/dock.3draft",
+   "kind": "scene"
+  },
+  {
+   "value": "a-story",
+   "label": "A story (no objects)",
+   "file": "lark-test.3draft",
+   "kind": "story"
+  }
+ ]
+}

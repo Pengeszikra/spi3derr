@@ -1,0 +1,490 @@
+; 3Draft kernel, written in HEXAW (https://github.com/Pengeszikra/hexaw): the rasterizer.
+; Screen-space triangles into a colour, depth and face-id buffer: a depth test, and the faces that are not fully opaque
+; blended over what is behind them (their depth is not written, so the host draws them after the opaque ones, far to
+; near). Same arithmetic as rasterJs() in src/raster.ts.
+;
+; Memory layout (the host chooses every address; JavaScript reaches it through the exported memory):
+;   list   80 bytes a triangle: f64 ax ay az bx by bz cx cy cz (x y in pixels, z the depth, smaller is nearer),
+;          then u32 rgba (bytes r g b a, a = 255: opaque) at 72 and i32 id (the face) at 76
+;   color  u32 a pixel: bytes r g b and 255 when something was drawn there (0: nothing)
+;   depth  f64 a pixel (the nearest opaque surface; clear() sets +infinity)
+;   ids    i32 a pixel: the face seen first there (-1: none)
+
+MEM 1 256
+
+EXPM "memory"
+EXP "clear" 0
+EXP "draw" 1
+
+; clear(W, H, color, depth, ids)
+FN 0
+  PAR 0   ; W
+  PAR 1   ; H
+  PAR 2   ; color
+  PAR 3   ; depth
+  PAR 4   ; ids
+  LOC 5   ; i
+  LOC 6   ; n
+  GET 0
+  GET 1
+  MUL
+  SET 6                                  ; n = W * H
+  BLOCK
+    LOOP
+      GET 5
+      GET 6
+      GES
+      BRIF 1
+      GET 2
+      GET 5
+      CONST 2
+      SHL
+      ADD
+      CONST 0
+      STORE
+      GET 3
+      GET 5
+      CONST 3
+      SHL
+      ADD
+      DCONST inf
+      DSTORE
+      GET 4
+      GET 5
+      CONST 2
+      SHL
+      ADD
+      CONST -1
+      STORE
+      GET 5
+      CONST 1
+      ADD
+      SET 5
+      BR 0
+    END
+  END
+END
+; draw(list, count, W, H, color, depth, ids, bg) -> the number of pixels drawn
+; bg: the rgba a transparent face is blended over where nothing was drawn yet
+FN 1
+  PAR 0   ; list
+  PAR 1   ; count
+  PAR 2   ; W
+  PAR 3   ; H
+  PAR 4   ; color
+  PAR 5   ; depth
+  PAR 6   ; ids
+  PAR 7   ; bg
+  RES
+  LOC 8   ; t     triangle number
+  LOC 9   ; p     its address
+  LOC 10  ; x0    the pixels it may cover
+  LOC 11  ; x1
+  LOC 12  ; y0
+  LOC 13  ; y1
+  LOC 14  ; x
+  LOC 15  ; y
+  LOC 16  ; k     pixel number
+  LOC 17  ; rgba  the triangle's colour
+  LOC 18  ; alpha
+  LOC 19  ; id
+  LOC 20  ; drawn
+  LOC 21  ; dst   the colour behind a transparent pixel
+  DLOC 22 ; ax
+  DLOC 23 ; ay
+  DLOC 24 ; az
+  DLOC 25 ; bx
+  DLOC 26 ; by
+  DLOC 27 ; bz
+  DLOC 28 ; cx
+  DLOC 29 ; cy
+  DLOC 30 ; cz
+  DLOC 31 ; area  twice the signed area
+  DLOC 32 ; px    the pixel's centre
+  DLOC 33 ; py
+  DLOC 34 ; w0    barycentric weights
+  DLOC 35 ; w1
+  DLOC 36 ; w2
+  DLOC 37 ; z
+  BLOCK
+    LOOP                                 ; every triangle
+      GET 8
+      GET 1
+      GES
+      BRIF 1                             ; all done
+      GET 0
+      GET 8
+      CONST 80
+      MUL
+      ADD
+      SET 9                              ; p = list + t * 80
+      GET 9
+      DLOAD 0
+      SET 22
+      GET 9
+      DLOAD 8
+      SET 23
+      GET 9
+      DLOAD 16
+      SET 24
+      GET 9
+      DLOAD 24
+      SET 25
+      GET 9
+      DLOAD 32
+      SET 26
+      GET 9
+      DLOAD 40
+      SET 27
+      GET 9
+      DLOAD 48
+      SET 28
+      GET 9
+      DLOAD 56
+      SET 29
+      GET 9
+      DLOAD 64
+      SET 30
+      GET 9
+      LOAD 72
+      SET 17
+      GET 9
+      LOAD 76
+      SET 19
+      GET 17
+      CONST 24
+      SHRU
+      SET 18                             ; alpha = rgba >>> 24
+      BLOCK                              ; a skipped triangle jumps to the end of this block
+        GET 18
+        EQZ
+        BRIF 0                           ; fully transparent
+        GET 25
+        GET 22
+        DSUB
+        GET 29
+        GET 23
+        DSUB
+        DMUL
+        GET 26
+        GET 23
+        DSUB
+        GET 28
+        GET 22
+        DSUB
+        DMUL
+        DSUB
+        SET 31                           ; area = (b - a) x (c - a)
+        GET 31
+        DABS
+        DCONST 1e-9
+        DLT
+        BRIF 0                           ; seen edge-on
+        GET 22
+        GET 25
+        GET 28
+        CALL 2
+        DFLOOR
+        DCONST 0
+        DMAX
+        TRUNCSATD
+        SET 10                           ; x0 = max(0, floor(min x))
+        GET 22
+        GET 25
+        GET 28
+        CALL 3
+        DCEIL
+        GET 2
+        CONST 1
+        SUB
+        DCONVERT
+        DMIN
+        TRUNCSATD
+        SET 11                           ; x1 = min(W - 1, ceil(max x))
+        GET 23
+        GET 26
+        GET 29
+        CALL 2
+        DFLOOR
+        DCONST 0
+        DMAX
+        TRUNCSATD
+        SET 12
+        GET 23
+        GET 26
+        GET 29
+        CALL 3
+        DCEIL
+        GET 3
+        CONST 1
+        SUB
+        DCONVERT
+        DMIN
+        TRUNCSATD
+        SET 13
+        GET 12
+        SET 15
+        BLOCK
+          LOOP                           ; rows
+            GET 15
+            GET 13
+            GTS
+            BRIF 1
+            GET 15
+            DCONVERT
+            DCONST 0.5
+            DADD
+            SET 33
+            GET 10
+            SET 14
+            BLOCK
+              LOOP                       ; pixels
+                GET 14
+                GET 11
+                GTS
+                BRIF 1
+                BLOCK                    ; a pixel outside, or behind, jumps here
+                  GET 14
+                  DCONVERT
+                  DCONST 0.5
+                  DADD
+                  SET 32
+                  GET 25
+                  GET 32
+                  DSUB
+                  GET 29
+                  GET 33
+                  DSUB
+                  DMUL
+                  GET 26
+                  GET 33
+                  DSUB
+                  GET 28
+                  GET 32
+                  DSUB
+                  DMUL
+                  DSUB
+                  GET 31
+                  DDIV
+                  SET 34                 ; w0 = ((b - p) x (c - p)) / area
+                  GET 28
+                  GET 32
+                  DSUB
+                  GET 23
+                  GET 33
+                  DSUB
+                  DMUL
+                  GET 29
+                  GET 33
+                  DSUB
+                  GET 22
+                  GET 32
+                  DSUB
+                  DMUL
+                  DSUB
+                  GET 31
+                  DDIV
+                  SET 35                 ; w1 = ((c - p) x (a - p)) / area
+                  DCONST 1
+                  GET 34
+                  DSUB
+                  GET 35
+                  DSUB
+                  SET 36                 ; w2 = 1 - w0 - w1
+                  GET 34
+                  DCONST -1e-6
+                  DLT
+                  GET 35
+                  DCONST -1e-6
+                  DLT
+                  OR
+                  GET 36
+                  DCONST -1e-6
+                  DLT
+                  OR
+                  BRIF 0                 ; outside
+                  GET 34
+                  GET 24
+                  DMUL
+                  GET 35
+                  GET 27
+                  DMUL
+                  DADD
+                  GET 36
+                  GET 30
+                  DMUL
+                  DADD
+                  SET 37                 ; z = w0 az + w1 bz + w2 cz
+                  GET 15
+                  GET 2
+                  MUL
+                  GET 14
+                  ADD
+                  SET 16                 ; k = y * W + x
+                  GET 37
+                  GET 5
+                  GET 16
+                  CONST 3
+                  SHL
+                  ADD
+                  DLOAD
+                  DGE
+                  BRIF 0                 ; behind what is there
+                  GET 6
+                  GET 16
+                  CONST 2
+                  SHL
+                  ADD
+                  GET 19
+                  STORE                  ; ids[k] = id
+                  GET 20
+                  CONST 1
+                  ADD
+                  SET 20
+                  GET 18
+                  CONST 255
+                  EQ
+                  IF                     ; opaque: the colour and the depth
+                    GET 5
+                    GET 16
+                    CONST 3
+                    SHL
+                    ADD
+                    GET 37
+                    DSTORE
+                    GET 4
+                    GET 16
+                    CONST 2
+                    SHL
+                    ADD
+                    GET 17
+                    CONST 0xff000000
+                    OR
+                    STORE
+                  ELSE                   ; transparent: blended over what is behind (or bg), the depth stays
+                    GET 4
+                    GET 16
+                    CONST 2
+                    SHL
+                    ADD
+                    LOAD
+                    SET 21
+                    GET 21
+                    CONST 24
+                    SHRU
+                    EQZ
+                    IF
+                      GET 7
+                      SET 21
+                    END
+                    GET 4
+                    GET 16
+                    CONST 2
+                    SHL
+                    ADD
+                    GET 17
+                    GET 21
+                    GET 18
+                    CALL 4
+                    STORE
+                  END
+                END
+                GET 14
+                CONST 1
+                ADD
+                SET 14
+                BR 0
+              END
+            END
+            GET 15
+            CONST 1
+            ADD
+            SET 15
+            BR 0
+          END
+        END
+      END
+      GET 8
+      CONST 1
+      ADD
+      SET 8
+      BR 0
+    END
+  END
+  GET 20
+END
+; min3(a, b, c)
+FN 2
+  DPAR 0
+  DPAR 1
+  DPAR 2
+  DRES
+  GET 0
+  GET 1
+  DMIN
+  GET 2
+  DMIN
+END
+; max3(a, b, c)
+FN 3
+  DPAR 0
+  DPAR 1
+  DPAR 2
+  DRES
+  GET 0
+  GET 1
+  DMAX
+  GET 2
+  DMAX
+END
+; blend(src, dst, alpha) -> r g b of (src alpha + dst (255 - alpha) + 127) / 255, and 255
+FN 4
+  PAR 0   ; src rgba
+  PAR 1   ; dst rgba
+  PAR 2   ; alpha
+  RES
+  LOC 3   ; shift
+  LOC 4   ; out
+  CONST 0xff000000
+  SET 4
+  BLOCK
+    LOOP
+      GET 3
+      CONST 24
+      GES
+      BRIF 1
+      GET 4
+      GET 0
+      GET 3
+      SHRU
+      CONST 255
+      AND
+      GET 2
+      MUL
+      GET 1
+      GET 3
+      SHRU
+      CONST 255
+      AND
+      CONST 255
+      GET 2
+      SUB
+      MUL
+      ADD
+      CONST 127
+      ADD
+      CONST 255
+      DIVU
+      GET 3
+      SHL
+      OR
+      SET 4
+      GET 3
+      CONST 8
+      ADD
+      SET 3
+      BR 0
+    END
+  END
+  GET 4
+END

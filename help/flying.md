@@ -1,0 +1,38 @@
+# Flying and looking
+
+| Key | Action |
+|---|---|
+| W A S D R F | Fly forward, left, back, right, up, down; every press is one speed step (one twentieth of the scene) |
+| Space | Speed zero |
+| Arrow keys | Turn the view 5° (Shift: 1°); a drag with the mouse does the same |
+| PgUp / PgDn, the wheel | Move towards / away from what is under the cross |
+| Home | The whole scene again (a double click on empty space too) |
+| T | Target the object under the cross; the camera keeps looking at it. The right button does the same |
+| Tab / Shift+Tab | Next / previous target: first the objects in view, the one nearest the middle first, then the rest |
+| Esc | Let go of the target |
+| Enter | The box: type part of a name and Enter targets it (case and accents do not matter); a text starting with **/** is a command |
+| / | Show only the object under the cross (again: everything) |
+| O | The object under the cross (or the selection) is see-through: the pointer goes through it, so you can work inside it. Shift+O brings every object back |
+| Z | Zen: only the picture |
+| L | The light on / off, as in spider-paint: off, only what glows shows (emitting materials, and with glow the light they throw) |
+| C | Glow on / off: emitting faces light what is near them (up to 16 lights, nearby lamps merged); a scene file's `view` sets both at the start |
+| Shift+L | The dark edge lines on / off |
+
+With a **target**, W A S D R F move the camera **round** and towards the target instead: A / D and R / F swing round
+it (the line under the picture shows the angular speed, ω), W / S come closer or go away.
+
+## The picture
+
+The picture is drawn in software: a depth buffer, a key light from the upper left of the eye, see-through materials
+blended over (`/outline` adds a dark line at the silhouette and at folds; off, as in spider-paint). It is drawn twice as fine and averaged down (while the camera moves, once a pixel: about 60 frames a second), then shown with
+the `▀` character: its colour is the upper pixel, the cell's colour the lower one.
+
+The **cross** is the pointer (the mouse); before the mouse moves, it is the middle of the picture. As in spider-paint it
+lies **on the surface** under it, a ring and a cross turned to the face. A see-through surface (the sea of the globe, a
+pane of glass) is felt too: only an object made see-through with **O** lets the pointer through. Over nothing it is a small `+`.
+
+## A sky
+
+`stars` is a star map: thousands of objects light years apart, drawn as points, each as bright as it looks from where
+you are. Fly among them with W A S D R F (a press is a fiftieth of the typical distance), target a star with a click,
+T or the box, and swing round it.

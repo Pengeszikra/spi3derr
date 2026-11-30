@@ -1,22 +1,61 @@
 # spi3derr
 
-**spi3der in Rust**: one program for the terminal, the browser and the desktop. A 3D workshop for
-[3Draft](https://github.com/Pengeszikra/3Draft) scenes, from the family of
-[Spider Paint](https://github.com/Pengeszikra/spider-paint) and [spi3der](https://github.com/Pengeszikra/spi3der).
-
-> **This release only reserves the name.** The first real iteration will be **the winner of the spid3err contest**:
-> two dependency-free Rust ports of spider-paint's terminal version (v26.11.26003), written by Claude Opus 5.5. The
-> winning entry becomes the first version published here.
+**spi3der in Rust.** The newest member of the [spi3der](https://github.com/Pengeszikra/spi3der) /
+[Spider Paint](https://github.com/Pengeszikra/spider-paint) family: a 3D workshop for [3Draft](https://github.com/Pengeszikra/3Draft)
+scenes, in the terminal, with **no dependencies** (only Rust's standard library). It is the terminal counterpart of Spider Paint's
+Deno version, and won the **Black Hole Benchmark** as `spid3err--opus`.
 
 ```sh
-cargo install spi3derr
-spi3derr
+cargo install --git https://github.com/Pengeszikra/spi3derr   # crates.io still has the name-only release
+spi3derr                       # the globe
+spi3derr UP-Explorer-deployed  # any scene of the model library, or a .3draft file
 ```
 
-## Contest entries
+**?** is the help, **Enter** finds an object or runs a `/command`, **Ctrl+C** quits.
 
-- [spid3err--opus](https://github.com/Pengeszikra/spid3err--opus)
-- [spid3err--gpt6](https://github.com/Pengeszikra/spid3err--gpt6)
+![The globe: the cursor lies on the sea](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/globe.png)
+
+## What it does
+
+**Fly and target.** W A S D R F are speed steps, the arrows and a drag turn, **T** / **Tab** pick a target and orbit it.
+The cursor lies **on the surface** under the pointer, see-through ones too (the sea); **O** lets the pointer through an
+object.
+
+![UP Explorer from the model library](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/up.png)
+
+**Every model, one list.** `/l` opens the built-in scenes and the shared library
+[3draft-models](https://github.com/Pengeszikra/3draft-models): type to find, Enter opens. Files come through `curl` and are
+kept for offline use.
+
+![The scene list](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/list.png)
+
+**Light and glow.** Materials with metal, roughness, alpha and emit. Emitting faces light what is near them (**C**), and
+with the light off (**L**) only what glows shows.
+
+![Wyoming, the light off: only the lamps](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/glow.png)
+
+**Build.** **M** puts a model down on the face under the cursor, **G** **R** **S** move, turn and size (axes, typed
+values), **Q** edits points, lines and faces (extrude, fill, flip), **P** the palette, **U** undo. The store (**7**)
+keeps models as plain 3Draft files, and shows the library too.
+
+![The store: a library model as the brush](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/store.png)
+
+**Also:** markdown in colour (`spi3derr --md README.md`), one frame to stdout (`--once --cols 120 --rows 40`), star maps
+(`spi3derr stars`).
+
+## Fast
+
+About 60 frames a second in the terminal: points are projected once per object, nothing is allocated per face, and the
+picture is drawn twice as fine when still, once a pixel while moving. The globe takes ~2.7 ms a frame at 120 × 40.
+
+```sh
+cargo test --release                                          # 47 tests
+cargo test --release frame_bench -- --ignored --nocapture     # the frame time
+```
+
+## Next: a desktop program
+
+The same Rust code will also run as a standalone desktop program, with its own window instead of the terminal.
 
 ## Tüskék és Gyökerek
 

@@ -1,0 +1,2733 @@
+// The program: a scene, a camera that flies (spider-paint's W A S D R F speed steps, a target to orbit), the objects
+// tools outside the edit mode (G move, R turn, S size, M put down, Ctrl+D copy, Shift+X delete, B select…), the edit
+// mode (Q), the store (7), the palette (P), the help (?), and the Enter box (find a target, or a /command).
+// The drawing is in view.rs.
+use crate::edit::{self, Mode, Sel, Xf};
+use crate::help::{self, Help};
+use crate::library::{self, Entry};
+use crate::math::*;
+use crate::mesh::{Bounds, Mesh};
+use crate::render::{Camera, Image};
+use crate::scene::{Material, Object, Scene};
+use crate::store::Store;
+use crate::term::{Ev, Key};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
+
+/// The models inside the program: the globe and the star map. Everything else is the model library's (3draft-models).
+pub const MODELS: &[(&str, &str)] = &[
+    ("globe", include_str!("../models/globe.scene.json")),
+    ("stars", include_str!("../models/stars.scene.json")),
+];
+
+/// The built-in model a name means: the exact name, then the start of a name, then a part of one.
+pub fn builtin_hit(q: &str) -> Option<&'static str> {
+    let q = q.to_lowercase();
+    MODELS.iter().find(|(n, _)| *n == q).or_else(|| MODELS.iter().find(|(n, _)| n.starts_with(&q))).or_else(|| MODELS.iter().find(|(n, _)| n.contains(&q))).map(|m| m.0)
+}
+
+/// A scene by name (one of the built-in models, then the model library; part of a name is enough) or a path.
+pub fn load_scene(arg: &str) -> Result<Scene, String> {
+    let a = arg.trim();
+    if a.contains('/') || a.ends_with(".json") || a.ends_with(".3draft") || std::path::Path::new(a).exists() {
+        return Scene::load(a);
+    }
+    let q = a.to_lowercase();
+    let hit = builtin_hit(&q).and_then(|b| MODELS.iter().find(|(n, _)| *n == b));
+    let Some((name, text)) = hit else {
+        // the model library (3draft-models)
+        let (list, _) = library::catalogue().map_err(|e| format!("no scene \"{a}\" among {} ({e})", MODELS.iter().map(|m| m.0).collect::<Vec<_>>().join(" ")))?;
+        let e = library::find(&list, a).ok_or_else(|| format!("no scene \"{a}\" (/l lists them)"))?;
+        return library_scene(e);
+    };
+    let j = crate::json::parse(text).map_err(|e| format!("{name}: {e}"))?;
+    let mut s = Scene::from_json(&j, name)?;
+    s.file = None; // (a built-in model: /w asks for a path)
+    Ok(s)
+}
+
+/// A scene of the model library (it has no file here: /w asks for a path, so the cache is never written over).
+pub fn library_scene(e: &Entry) -> Result<Scene, String> {
+    let text = library::model_text(e)?;
+    let j = crate::json::parse(&text).map_err(|err| format!("{}: {err}", e.value))?;
+    let mut s = Scene::from_json(&j, e.file.as_deref().unwrap_or(&e.value))?;
+    s.file = None;
+    Ok(s)
+}
+
+/// The built-in models as entries of the list.
+pub fn builtin_entries() -> Vec<Entry> {
+    MODELS.iter().map(|(n, _)| Entry { value: n.to_string(), label: n.to_string(), kind: "built-in".into(), file: None, bytes: 0 }).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cam {
+    pub eye: V3,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub fov: f64,
+}
+
+impl Cam {
+    pub fn f(&self) -> V3 {
+        forward(self.yaw, self.pitch)
+    }
+    pub fn basis(&self) -> (V3, V3, V3) {
+        let f = self.f();
+        let r = norm(cross(f, [0.0, 1.0, 0.0]));
+        let r = if len(r) < 0.5 { [self.yaw.cos(), 0.0, self.yaw.sin()] } else { r };
+        (r, cross(r, f), f)
+    }
+    pub fn look_at(&mut self, p: V3) {
+        let d = sub(p, self.eye);
+        if len(d) > 1e-12 {
+            let (y, pi) = angles_of(d);
+            self.yaw = y;
+            self.pitch = pi.clamp(-89.9 * DEG, 89.9 * DEG);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tgt {
+    Obj(usize),
+    Sky(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Grab,
+    Turn,
+    Size,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pivot {
+    /// the middle of the bottom of the box round them all
+    Foot,
+    Centre,
+    /// each object about its own foot
+    Own,
+    /// the point under the cross when the tool started
+    Hit,
+}
+
+impl Pivot {
+    pub fn name(self) -> &'static str {
+        match self {
+            Pivot::Foot => "foot",
+            Pivot::Centre => "centre",
+            Pivot::Own => "each its own foot",
+            Pivot::Hit => "the point under the cross",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Scope {
+    Objects(Vec<usize>),
+    /// points of an object in the edit mode
+    Points(usize, Vec<u32>),
+}
+
+/// A tool at work (G, R, S; E and Ctrl+D start a G): the meshes as they were, and what changes them.
+#[derive(Clone, Debug)]
+pub struct Tool {
+    pub kind: Kind,
+    pub scope: Scope,
+    pub orig: Vec<Mesh>,
+    pub pivot: Pivot,
+    pub hit: Option<V3>,
+    pub center: V3,
+    pub own: Vec<V3>,
+    pub radius: f64,
+    /// a world axis (x y z), the view's (v) or a normal (n); None: free (G, S)
+    pub axis: Option<char>,
+    pub normal: Option<V3>,
+    pub typed: String,
+    /// where the pointer was and is (picture pixels; the arrow keys move it too)
+    pub m0: (f64, f64),
+    pub m: (f64, f64),
+    /// R: degrees from the keys; S: steps of 10 %
+    pub keys: f64,
+    pub snap: bool,
+    /// what it did (for the line under the picture)
+    pub said: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct EditState {
+    pub obj: usize,
+    pub mode: Mode,
+    pub sel: Sel,
+    pub back: (Cam, Option<Tgt>),
+}
+
+#[derive(Clone, Debug)]
+struct Snap {
+    objects: Vec<Object>,
+    palette: Vec<Material>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    Idle,
+    Prompt { text: String, hist: Option<usize> },
+    Note { text: String, until: Instant },
+}
+
+/// The scene list (/l or /merge with no name): the built-in models and the model library, found by typing.
+pub struct Picker {
+    pub q: String,
+    pub at: usize,
+    pub top: usize,
+    /// /merge: the chosen scene's objects are added to this one
+    pub merge: bool,
+}
+
+/// What a background job (the network) brings back.
+pub enum Job {
+    Catalogue(Result<(Vec<Entry>, &'static str), String>),
+    /// a library model of the store fetched (its id): then it is the brush
+    Fetched { id: String, result: Result<(), String> },
+    Scene { merge: bool, result: Result<Scene, String> },
+}
+
+/// The picture as last drawn: what the pointer finds.
+pub struct Frame {
+    pub img: Image,
+    pub cam: Camera,
+    pub x0: usize,
+}
+
+pub const STEP_KEYS: &str = "wasdrf";
+
+pub struct App {
+    pub scene: Scene,
+    pub cam: Cam,
+    /// speed in the camera's frame: right, up, forward (units a second)
+    pub vel: V3,
+    pub unit: f64,
+    pub target: Option<Tgt>,
+    pub sel: Vec<usize>,
+    pub hover: Option<usize>,
+    pub mouse: Option<(usize, usize)>,
+    pub drag: Option<(usize, usize, bool)>,
+    pub tool: Option<Tool>,
+    pub edit: Option<EditState>,
+    undo: Vec<Snap>,
+    redo: Vec<Snap>,
+    pub store: Store,
+    pub store_open: bool,
+    pub store_focus: bool,
+    pub store_q: String,
+    pub store_at: usize,
+    pub store_top: usize,
+    pub store_del: Option<(String, Instant)>,
+    pub brush: Option<String>,
+    pub preview: Option<(String, Scene)>,
+    pub palette_open: bool,
+    pub mat: usize,
+    pub prop: usize,
+    pub help: Help,
+    pub help_on: bool,
+    pub line: Line,
+    pub hist: Vec<String>,
+    pub outline: bool,
+    pub zen: bool,
+    pub solo: Option<usize>,
+    pub frame: Option<Frame>,
+    pub fps: f64,
+    pub dirty: bool,
+    pub quit: bool,
+    pub last_key: Option<(Key, Instant)>,
+    pub last_click: Option<(usize, usize, Instant)>,
+    pub size: (usize, usize),
+    pub started: Instant,
+    pub picker: Option<Picker>,
+    /// the camera is moving: the picture is drawn without the supersampling (main.rs sets it)
+    pub fast: bool,
+    /// the model library's catalogue, once it came, and where from (online, offline, local)
+    pub library: Option<Vec<Entry>>,
+    pub library_state: String,
+    jobs: Vec<Receiver<Job>>,
+}
+
+pub fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' | 'ö' | 'ő' => 'o',
+            'ú' | 'ü' | 'ű' => 'u',
+            c => c,
+        })
+        .collect()
+}
+
+fn hist_file() -> Option<std::path::PathBuf> {
+    std::env::var("HOME").ok().filter(|h| !h.is_empty()).map(|h| std::path::Path::new(&h).join(".spi3derr_history"))
+}
+
+impl App {
+    pub fn new(scene: Scene, store: Store) -> App {
+        let hist = hist_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| t.lines().filter(|l| !l.trim().is_empty()).map(String::from).collect::<Vec<_>>()).unwrap_or_default();
+        let mut a = App {
+            scene,
+            cam: Cam { eye: [0.0, 0.0, 5.0], yaw: 0.0, pitch: 0.0, fov: 60.0 * DEG },
+            vel: [0.0; 3],
+            unit: 0.1,
+            target: None,
+            sel: vec![],
+            hover: None,
+            mouse: None,
+            drag: None,
+            tool: None,
+            edit: None,
+            undo: vec![],
+            redo: vec![],
+            store,
+            store_open: false,
+            store_focus: false,
+            store_q: String::new(),
+            store_at: 0,
+            store_top: 0,
+            store_del: None,
+            brush: None,
+            preview: None,
+            palette_open: false,
+            mat: 0,
+            prop: 0,
+            help: Help::new(),
+            help_on: false,
+            line: Line::Idle,
+            hist,
+            outline: false, // (as spider-paint's picture: no edge lines; /outline puts them on)
+            zen: false,
+            solo: None,
+            frame: None,
+            fps: 0.0,
+            dirty: true,
+            quit: false,
+            last_key: None,
+            last_click: None,
+            size: (100, 30),
+            started: Instant::now(),
+            picker: None,
+            fast: false,
+            library: None,
+            library_state: String::new(),
+            jobs: vec![],
+        };
+        a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
+        a.fit();
+        a
+    }
+
+    // ---- the camera
+
+    /// The start view: the whole scene from the upper left front (a sky: its own start eye).
+    pub fn fit(&mut self) {
+        self.vel = [0.0; 3];
+        self.target = None;
+        if let Some(sky) = &self.scene.sky {
+            self.cam = Cam { eye: sky.eye, yaw: sky.yaw, pitch: sky.pitch, fov: 60.0 * DEG };
+            let mut d: Vec<f64> = sky.points.iter().filter(|p| !p.name.is_empty()).map(|p| len(sub(p.at, sky.eye))).collect();
+            d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            self.unit = d.get(d.len() / 2).copied().unwrap_or(1.0).max(1e-6) * 0.02;
+            return;
+        }
+        let b = self.scene.bounds();
+        let r = b.radius.max(0.05);
+        let (yaw, pitch) = (34.0 * DEG, -26.0 * DEG);
+        let dist = r / (self.cam.fov / 2.0).tan() * 0.85;
+        self.cam = Cam { eye: sub(b.center, mul(forward(yaw, pitch), dist)), yaw, pitch, fov: 60.0 * DEG };
+        self.unit = r * 0.05;
+    }
+
+    pub fn tgt_pos(&self, t: Tgt) -> Option<V3> {
+        match t {
+            Tgt::Obj(i) => self.scene.objects.get(i).filter(|o| !o.mesh.positions.is_empty()).map(|o| o.mesh.bounds().center),
+            Tgt::Sky(i) => self.scene.sky.as_ref().and_then(|s| s.points.get(i)).map(|p| p.at),
+        }
+    }
+    pub fn tgt_name(&self, t: Tgt) -> String {
+        match t {
+            Tgt::Obj(i) => self.scene.objects.get(i).map(|o| o.name.clone()).unwrap_or_default(),
+            Tgt::Sky(i) => self.scene.sky.as_ref().and_then(|s| s.points.get(i)).map(|p| if p.kind.is_empty() { p.name.clone() } else { format!("{} · {}", p.name, p.kind) }).unwrap_or_default(),
+        }
+    }
+
+    pub fn set_target(&mut self, t: Option<Tgt>) {
+        self.target = t;
+        if let Some(p) = t.and_then(|t| self.tgt_pos(t)) {
+            self.cam.look_at(p);
+            // too close or too far: a view that shows it
+            if let Some(Tgt::Obj(i)) = t {
+                let r = self.scene.objects[i].mesh.bounds().radius.max(0.02);
+                let d = len(sub(p, self.cam.eye));
+                let want = r / (self.cam.fov / 2.0).tan() * 1.4;
+                if d < r * 1.05 || d > want * 6.0 {
+                    self.cam.eye = sub(p, mul(self.cam.f(), want));
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Time passes: the camera flies with its speed (round the target when there is one).
+    pub fn tick(&mut self, dt: f64) -> bool {
+        let moving = self.vel.iter().any(|v| *v != 0.0);
+        if !moving {
+            if let Some(t) = self.target.and_then(|t| self.tgt_pos(t)) {
+                // (the target moved: keep looking at it)
+                let before = (self.cam.yaw, self.cam.pitch);
+                self.cam.look_at(t);
+                return before != (self.cam.yaw, self.cam.pitch);
+            }
+            return false;
+        }
+        let (r, u, f) = self.cam.basis();
+        if let Some(t) = self.target.and_then(|t| self.tgt_pos(t)) {
+            let d0 = len(sub(t, self.cam.eye)).max(1e-9);
+            let side = add(mul(r, self.vel[0] * dt), mul(u, self.vel[1] * dt));
+            let mut e = add(self.cam.eye, side);
+            e = add(t, mul(norm(sub(e, t)), d0)); // (round it: the distance stays)
+            let d1 = (d0 - self.vel[2] * dt).max(self.unit * 0.2);
+            self.cam.eye = add(t, mul(norm(sub(e, t)), d1));
+            self.cam.look_at(t);
+        } else {
+            self.cam.eye = add(self.cam.eye, mul(add(add(mul(r, self.vel[0]), mul(u, self.vel[1])), mul(f, self.vel[2])), dt));
+        }
+        true
+    }
+
+    /// Arrow keys / a drag: the view turns (round the target when there is one).
+    pub fn turn(&mut self, dyaw: f64, dpitch: f64) {
+        if let Some(t) = self.target.and_then(|t| self.tgt_pos(t)) {
+            let d = len(sub(t, self.cam.eye));
+            self.cam.yaw += dyaw;
+            self.cam.pitch = (self.cam.pitch + dpitch).clamp(-89.9 * DEG, 89.9 * DEG);
+            self.cam.eye = sub(t, mul(self.cam.f(), d));
+        } else {
+            self.cam.yaw += dyaw;
+            self.cam.pitch = (self.cam.pitch + dpitch).clamp(-89.9 * DEG, 89.9 * DEG);
+        }
+        self.dirty = true;
+    }
+
+    fn dolly(&mut self, k: f64) {
+        let f = self.cam.f();
+        let d = match self.target.and_then(|t| self.tgt_pos(t)) {
+            Some(t) => len(sub(t, self.cam.eye)),
+            None => self.aim_hit().map(|h| len(sub(h.2, self.cam.eye))).unwrap_or(self.unit * 20.0),
+        };
+        self.cam.eye = add(self.cam.eye, mul(f, d * k));
+        self.dirty = true;
+    }
+
+    // ---- what the pointer finds
+
+    /// The picture cell the tools aim at: the pointer, or the middle of the picture before the mouse moved.
+    pub fn aim_px(&self) -> Option<(usize, usize)> {
+        let fr = self.frame.as_ref()?;
+        let (w, h) = (fr.img.w, fr.img.h);
+        match self.mouse {
+            Some((x, y)) if x >= fr.x0 && x - fr.x0 < w && y * 2 < h => Some((x - fr.x0, y * 2)),
+            _ => Some((w / 2, (h / 4) * 2)),
+        }
+    }
+
+    /// (object or sky id, face, the point) under a picture pixel; ids: 0… objects, -2 - k the sky's points.
+    pub fn hit_at(&self, px: usize, py: usize) -> Option<(i32, i32, V3)> {
+        let fr = self.frame.as_ref()?;
+        let img = &fr.img;
+        for y in [py, py + 1] {
+            if px >= img.w || y >= img.h {
+                continue;
+            }
+            let k = y * img.w + px;
+            if img.obj[k] == -1 {
+                continue;
+            }
+            let ray = fr.cam.ray(px as f64 + 0.5, y as f64 + 0.5);
+            let z = img.depth[k] as f64;
+            let p = if z.is_finite() { add(fr.cam.eye, mul(ray, z / dot(ray, fr.cam.f).max(1e-9))) } else { add(fr.cam.eye, ray) };
+            return Some((img.obj[k], img.face[k], p));
+        }
+        None
+    }
+    pub fn aim_hit(&self) -> Option<(i32, i32, V3)> {
+        let (x, y) = self.aim_px()?;
+        self.hit_at(x, y)
+    }
+    pub fn aim_obj(&self) -> Option<usize> {
+        self.aim_hit().and_then(|h| if h.0 >= 0 { Some(h.0 as usize) } else { None }).filter(|&i| i < self.scene.objects.len())
+    }
+    pub fn aim_tgt(&self) -> Option<Tgt> {
+        let h = self.aim_hit()?;
+        if h.0 >= 0 {
+            Some(Tgt::Obj(h.0 as usize))
+        } else if h.0 <= -2 {
+            Some(Tgt::Sky((-2 - h.0) as usize))
+        } else {
+            None
+        }
+    }
+    /// The objects a tool works on: the selection, else the one under the cross, else the target.
+    pub fn subjects(&self) -> Vec<usize> {
+        if !self.sel.is_empty() {
+            return self.sel.clone();
+        }
+        if let Some(i) = self.aim_obj() {
+            return vec![i];
+        }
+        if let Some(Tgt::Obj(i)) = self.target {
+            return vec![i];
+        }
+        vec![]
+    }
+
+    pub fn note(&mut self, s: impl Into<String>) {
+        self.line = Line::Note { text: s.into(), until: Instant::now() + std::time::Duration::from_millis(4500) };
+        self.dirty = true;
+    }
+
+    // ---- undo
+
+    fn snap(&self) -> Snap {
+        Snap { objects: self.scene.objects.clone(), palette: self.scene.palette.clone() }
+    }
+    pub fn push_undo(&mut self) {
+        self.undo.push(self.snap());
+        if self.undo.len() > 64 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+    fn restore(&mut self, s: Snap) {
+        self.scene.objects = s.objects;
+        self.scene.palette = s.palette;
+        self.mat = self.mat.min(self.scene.palette.len().saturating_sub(1));
+        self.after_change();
+    }
+    pub fn undo(&mut self) {
+        if self.tool.is_some() {
+            return self.cancel_tool();
+        }
+        match self.undo.pop() {
+            Some(s) => {
+                self.redo.push(self.snap());
+                self.restore(s);
+                self.note(format!("undo ({} more)", self.undo.len()));
+            }
+            None => self.note("nothing to undo"),
+        }
+    }
+    pub fn redo(&mut self) {
+        match self.redo.pop() {
+            Some(s) => {
+                self.undo.push(self.snap());
+                self.restore(s);
+                self.note(format!("redo ({} more)", self.redo.len()));
+            }
+            None => self.note("nothing to redo"),
+        }
+    }
+    /// Indices that point past the objects go (after an undo, a delete).
+    fn after_change(&mut self) {
+        let n = self.scene.objects.len();
+        self.sel.retain(|&i| i < n);
+        if matches!(self.target, Some(Tgt::Obj(i)) if i >= n) {
+            self.target = None;
+        }
+        if self.hover.is_some_and(|i| i >= n) {
+            self.hover = None;
+        }
+        if self.solo.is_some_and(|i| i >= n) {
+            self.solo = None;
+        }
+        if let Some(e) = &mut self.edit {
+            if e.obj >= n {
+                self.edit = None;
+            } else {
+                let m = &self.scene.objects[e.obj].mesh;
+                let (np, nf) = (m.positions.len() as u32, m.faces.len());
+                e.sel.points.retain(|&p| p < np);
+                e.sel.lines.retain(|l| l.1 < np);
+                e.sel.faces.retain(|&f| f < nf);
+            }
+        }
+        self.dirty = true;
+    }
+    fn removed(&mut self, gone: &[usize]) {
+        let shift = |i: usize| i - gone.iter().filter(|&&g| g < i).count();
+        self.sel = self.sel.iter().filter(|i| !gone.contains(i)).map(|&i| shift(i)).collect();
+        self.target = match self.target {
+            Some(Tgt::Obj(i)) if gone.contains(&i) => None,
+            Some(Tgt::Obj(i)) => Some(Tgt::Obj(shift(i))),
+            t => t,
+        };
+        self.hover = None;
+        self.solo = self.solo.filter(|i| !gone.contains(i)).map(shift);
+        self.after_change();
+    }
+
+    // ---- objects outside the edit mode
+
+    pub fn delete(&mut self) {
+        let mut subj = self.subjects();
+        if subj.is_empty() {
+            return self.note("nothing under the cross");
+        }
+        self.push_undo();
+        subj.sort_unstable();
+        subj.dedup();
+        let names: Vec<String> = subj.iter().map(|&i| self.scene.objects[i].name.clone()).collect();
+        for &i in subj.iter().rev() {
+            self.scene.objects.remove(i);
+        }
+        self.removed(&subj);
+        self.note(format!("deleted {}", names.join(", ")));
+    }
+
+    pub fn duplicate(&mut self) {
+        let subj = self.subjects();
+        if subj.is_empty() {
+            return self.note("nothing under the cross to copy");
+        }
+        self.push_undo();
+        let mut fresh = vec![];
+        for &i in &subj {
+            let mut o = self.scene.objects[i].clone();
+            o.name = self.scene.fresh_name(&o.name);
+            o.ghost = false;
+            self.scene.objects.push(o);
+            fresh.push(self.scene.objects.len() - 1);
+        }
+        self.sel = fresh.clone();
+        self.start_tool_on(Kind::Grab, Scope::Objects(fresh), false);
+        if let Some(t) = &mut self.tool {
+            t.said = "copy".into();
+        }
+    }
+
+    /// M: the brush (a model of the store, or a cube of the current material) put down at the cross: standing on the
+    /// face under it, or in front of the camera over empty space.
+    pub fn put_brush(&mut self) {
+        let (mut objs, pal) = match &self.brush {
+            Some(id) => match self.store.load(&id.clone()) {
+                Ok(x) => x,
+                Err(e) => return self.note(e),
+            },
+            None => {
+                let m = &self.scene.palette[self.mat];
+                let r = (self.scene.bounds().radius * 0.08).clamp(0.05, 1.0);
+                let s = if self.scene.objects.is_empty() { 1.0 } else { (r * 10.0).round().max(1.0) / 10.0 };
+                (vec![Object::new("prism", Mesh::cube([s; 3], [0.0, s / 2.0, 0.0], &m.name, &m.color))], vec![])
+            }
+        };
+        for m in pal {
+            if self.scene.material(&m.name).is_none() {
+                self.scene.palette.push(m);
+            }
+        }
+        let (at, up) = match self.aim_hit() {
+            Some((o, f, p)) if o >= 0 => {
+                let n = self.scene.objects.get(o as usize).and_then(|ob| ob.mesh.faces.get(f as usize).map(|fc| crate::mesh::newell(&ob.mesh.face_points(fc)))).unwrap_or([0.0, 1.0, 0.0]);
+                // (an open shell seen from behind: the side facing the eye)
+                let n = if dot(n, sub(self.cam.eye, p)) < 0.0 { mul(n, -1.0) } else { n };
+                (p, n)
+            }
+            _ => {
+                let (x, y) = self.aim_px().unwrap_or((0, 0));
+                let fr = self.frame.as_ref();
+                let ray = fr.map(|f| f.cam.ray(x as f64 + 0.5, y as f64 + 0.5)).unwrap_or(self.cam.f());
+                let d = self.target.and_then(|t| self.tgt_pos(t)).map(|t| len(sub(t, self.cam.eye))).unwrap_or(self.unit * 40.0);
+                (add(self.cam.eye, mul(ray, d)), [0.0, 1.0, 0.0])
+            }
+        };
+        self.push_undo();
+        let mut names = vec![];
+        let first = self.scene.objects.len();
+        for o in objs.iter_mut() {
+            o.mesh = edit::place(&o.mesh, at, up);
+            o.name = self.scene.fresh_name(&o.name);
+            names.push(o.name.clone());
+            self.scene.objects.push(o.clone());
+        }
+        self.sel = (first..self.scene.objects.len()).collect();
+        self.note(format!("put down {} (G moves it, R turns it, U takes it back)", names.join(", ")));
+    }
+
+    /// K: the selection (or the object under the cross) kept in the store.
+    pub fn keep(&mut self, name: Option<String>, tags: Vec<String>) {
+        let subj = self.subjects();
+        if subj.is_empty() {
+            return self.note("nothing to keep: put the cross on an object (or select some with B)");
+        }
+        let objs: Vec<Object> = subj.iter().map(|&i| self.scene.objects[i].clone()).collect();
+        let name = name.unwrap_or_else(|| objs[0].name.clone());
+        let pal = self.scene.palette.clone();
+        match self.store.add(&objs, &pal, &name, &tags) {
+            Ok((id, true)) => {
+                let n = self.store.get(&id).map(|i| i.name.clone()).unwrap_or_default();
+                self.note(format!("kept in the store as \"{n}\" ({}){}", self.store.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "this run only".into()), if self.store_open { "" } else { " · 7 opens it" }));
+            }
+            Ok((id, false)) => {
+                let n = self.store.get(&id).map(|i| i.name.clone()).unwrap_or_default();
+                self.note(format!("already in the store as \"{n}\""));
+            }
+            Err(e) => self.note(format!("not kept: {e}")),
+        }
+        if let Some(w) = self.store.warn.take() {
+            self.note(format!("the store's index could not be written: {w}"));
+        }
+    }
+
+    pub fn toggle_ghost(&mut self, all: bool) {
+        if all {
+            for o in &mut self.scene.objects {
+                o.ghost = false;
+            }
+            self.dirty = true;
+            return self.note("every object is back");
+        }
+        let subj = self.subjects();
+        let Some(&first) = subj.first() else { return self.note("nothing under the cross") };
+        let on = !self.scene.objects[first].ghost;
+        for &i in &subj {
+            self.scene.objects[i].ghost = on;
+        }
+        self.dirty = true;
+        self.note(if on { "see-through: the pointer goes through it (O again, Shift+O: all back)" } else { "solid again" });
+    }
+
+    pub fn paint(&mut self, whole: bool) {
+        let Some((o, f, _)) = self.aim_hit() else { return };
+        if o < 0 {
+            return;
+        }
+        let m = self.scene.palette[self.mat].clone();
+        self.push_undo();
+        let ob = &mut self.scene.objects[o as usize];
+        for (k, fc) in ob.mesh.faces.iter_mut().enumerate() {
+            if whole || k == f as usize {
+                fc.mat = Some(m.name.clone());
+                fc.color = Some(m.color.clone());
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn pick_material(&mut self) {
+        let Some((o, f, _)) = self.aim_hit() else { return self.note("nothing under the cross") };
+        if o < 0 {
+            return;
+        }
+        let name = self.scene.objects[o as usize].mesh.faces.get(f as usize).and_then(|fc| fc.mat.clone());
+        match name.and_then(|n| self.scene.palette.iter().position(|m| m.name == n)) {
+            Some(k) => {
+                self.mat = k;
+                self.note(format!("material: {}", self.scene.palette[k].name));
+            }
+            None => self.note("that face has no palette material"),
+        }
+    }
+
+    // ---- tools: G R S (on objects, or on points in the edit mode)
+
+    pub fn start_tool(&mut self, kind: Kind) {
+        if let Some(e) = &self.edit {
+            let m = &self.scene.objects[e.obj].mesh;
+            let pts = edit::points_of(m, e.mode, &e.sel);
+            if pts.is_empty() {
+                return self.note("select something first (1 points, 2 lines, 3 faces; A: all)");
+            }
+            let o = e.obj;
+            return self.start_tool_on(kind, Scope::Points(o, pts), true);
+        }
+        let subj = self.subjects();
+        if subj.is_empty() {
+            return self.note("nothing under the cross (click or B selects objects)");
+        }
+        self.start_tool_on(kind, Scope::Objects(subj), true);
+    }
+
+    pub fn start_tool_on(&mut self, kind: Kind, scope: Scope, undo: bool) {
+        if undo {
+            self.push_undo();
+        }
+        let orig: Vec<Mesh> = match &scope {
+            Scope::Objects(v) => v.iter().map(|&i| self.scene.objects[i].mesh.clone()).collect(),
+            Scope::Points(o, _) => vec![self.scene.objects[*o].mesh.clone()],
+        };
+        let (b, own): (Bounds, Vec<V3>) = match &scope {
+            Scope::Objects(v) => {
+                let bs: Vec<Bounds> = v.iter().map(|&i| self.scene.objects[i].mesh.bounds()).collect();
+                let all = bs.iter().skip(1).fold(bs[0], |a, b| Bounds::union(&a, b));
+                (all, bs.iter().map(|b| b.foot()).collect())
+            }
+            Scope::Points(o, pts) => {
+                let m = &self.scene.objects[*o].mesh;
+                (Bounds::of_points(pts.iter().map(|&i| &m.positions[i as usize]).collect::<Vec<_>>().into_iter()), vec![])
+            }
+        };
+        let objects = matches!(scope, Scope::Objects(_));
+        let pivot = if objects && kind != Kind::Grab { Pivot::Foot } else { Pivot::Centre };
+        let m = self.aim_px().map(|(x, y)| (x as f64 + 0.5, y as f64 + 0.5)).unwrap_or((0.0, 0.0));
+        let axis = match kind {
+            Kind::Turn if objects => Some('y'),
+            Kind::Turn => Some('v'),
+            _ => None,
+        };
+        let hit = self.aim_hit().filter(|h| h.0 >= 0).map(|h| h.2);
+        self.tool = Some(Tool {
+            kind,
+            scope,
+            orig,
+            pivot,
+            hit,
+            center: b.center,
+            own,
+            radius: b.radius.max(self.unit * 0.5),
+            axis,
+            normal: None,
+            typed: String::new(),
+            m0: m,
+            m,
+            keys: 0.0,
+            snap: false,
+            said: String::new(),
+        });
+        // a turn needs the pointer away from the pivot: started on it, the pointer's first move sets the start
+        self.apply_tool();
+    }
+
+    /// The pivot of the running tool (for the tool's object k when each turns about its own foot).
+    pub fn tool_pivot(&self, k: usize) -> V3 {
+        let t = self.tool.as_ref().unwrap();
+        let b_foot = {
+            let bs: Vec<Bounds> = t.orig.iter().map(|m| m.bounds()).collect();
+            match &t.scope {
+                Scope::Objects(_) => bs.iter().skip(1).fold(bs[0], |a, b| Bounds::union(&a, b)).foot(),
+                Scope::Points(..) => t.center,
+            }
+        };
+        match t.pivot {
+            Pivot::Foot => b_foot,
+            Pivot::Centre => t.center,
+            Pivot::Own => t.own.get(k).copied().unwrap_or(b_foot),
+            Pivot::Hit => t.hit.unwrap_or(t.center),
+        }
+    }
+
+    pub fn axis_vec(&self, c: char) -> V3 {
+        match c {
+            'x' => [1.0, 0.0, 0.0],
+            'y' => [0.0, 1.0, 0.0],
+            'z' => [0.0, 0.0, 1.0],
+            'n' => self.tool.as_ref().and_then(|t| t.normal).unwrap_or([0.0, 1.0, 0.0]),
+            _ => mul(self.cam.f(), -1.0),
+        }
+    }
+
+    /// The tool's change, from the pointer, the keys and a typed number.
+    pub fn tool_xf(&self, k: usize) -> (Xf, String) {
+        let t = self.tool.as_ref().unwrap();
+        let Some(fr) = self.frame.as_ref() else { return (Xf::Move([0.0; 3]), String::new()) };
+        let cam = &fr.cam;
+        let piv = self.tool_pivot(k);
+        let typed: Option<f64> = t.typed.parse().ok();
+        let ps = cam.project(piv);
+        let axis_name = |c: Option<char>| match c {
+            Some('v') => "the view's axis".to_string(),
+            Some('n') => "the normal".to_string(),
+            Some(c) => c.to_string(),
+            None => "free".to_string(),
+        };
+        match t.kind {
+            Kind::Grab => {
+                let z = cam.to_view(t.center)[2].max(cam.near);
+                let s = z / cam.k;
+                let (dx, dy) = (t.m.0 - t.m0.0, t.m.1 - t.m0.1);
+                let free = sub(mul(cam.r, dx * s), mul(cam.u, dy * s));
+                let d = match t.axis {
+                    Some(c) => {
+                        let a = self.axis_vec(c);
+                        let v = match typed {
+                            Some(v) => v,
+                            None => {
+                                let eps = z * 0.01;
+                                let q = cam.project(add(t.center, mul(a, eps)));
+                                let p0 = cam.project(t.center);
+                                let sd = ((q.0 - p0.0) / eps, (q.1 - p0.1) / eps);
+                                let l2 = sd.0 * sd.0 + sd.1 * sd.1;
+                                if l2 < 1e-12 {
+                                    0.0
+                                } else {
+                                    (dx * sd.0 + dy * sd.1) / l2
+                                }
+                            }
+                        };
+                        mul(a, v)
+                    }
+                    None => match typed {
+                        // a number without an axis: along the world axis the pointer moved most along (x at first)
+                        Some(v) => {
+                            let a = (0..3).max_by(|&i, &j| free[i].abs().partial_cmp(&free[j].abs()).unwrap()).filter(|_| len(free) > 0.0).unwrap_or(0);
+                            let mut d = [0.0; 3];
+                            d[a] = v;
+                            d
+                        }
+                        None => free,
+                    },
+                };
+                let say = format!("move {:.3} m · {}", len(d), match t.axis {
+                    Some(c) => format!("along {}", axis_name(Some(c))),
+                    None => format!("({:.2}, {:.2}, {:.2})", d[0], d[1], d[2]),
+                });
+                (Xf::Move(d), say)
+            }
+            Kind::Turn => {
+                let c = t.axis.unwrap_or('v');
+                let a = self.axis_vec(c);
+                let ang = match typed {
+                    Some(v) => v,
+                    None => {
+                        let a0 = (t.m0.1 - ps.1).atan2(t.m0.0 - ps.0);
+                        let a1 = (t.m.1 - ps.1).atan2(t.m.0 - ps.0);
+                        let near = ((t.m0.0 - ps.0).powi(2) + (t.m0.1 - ps.1).powi(2)).sqrt() < 2.0;
+                        let mut screen = if near { 0.0 } else { -(a1 - a0) / DEG };
+                        screen = (screen + 540.0).rem_euclid(360.0) - 180.0;
+                        // turning the pointer round anticlockwise turns the object anticlockwise as you see it
+                        let toward = dot(a, mul(cam.f, -1.0)) >= 0.0;
+                        let mut deg = if toward { screen } else { -screen };
+                        deg = if t.snap { (deg / 15.0).round() * 15.0 } else { deg.round() };
+                        deg + t.keys
+                    }
+                };
+                let ang = (ang + 180.0).rem_euclid(360.0) - 180.0;
+                let ang = if ang == -180.0 { 180.0 } else { ang };
+                (Xf::Turn(piv, a, ang * DEG), format!("turn {ang:+.0}° about {} · round {}", axis_name(Some(c)), t.pivot.name()))
+            }
+            Kind::Size => {
+                let f = match typed {
+                    Some(v) => v,
+                    None => {
+                        let d0 = ((t.m0.0 - ps.0).powi(2) + (t.m0.1 - ps.1).powi(2)).sqrt();
+                        let d1 = ((t.m.0 - ps.0).powi(2) + (t.m.1 - ps.1).powi(2)).sqrt();
+                        let base = if d0 < 2.0 { 1.0 } else { d1 / d0 };
+                        let f = base * 1.1f64.powf(t.keys);
+                        if t.snap {
+                            (f * 10.0).round() / 10.0
+                        } else {
+                            (f * 100.0).round() / 100.0
+                        }
+                    }
+                };
+                let f = if f.abs() < 1e-4 { 1e-4 } else { f };
+                let k3 = match t.axis {
+                    Some('x') => [f, 1.0, 1.0],
+                    Some('y') => [1.0, f, 1.0],
+                    Some('z') => [1.0, 1.0, f],
+                    _ => [f, f, f],
+                };
+                (Xf::Size(piv, k3), format!("size ×{f} {}· from {}", t.axis.filter(|c| "xyz".contains(*c)).map(|c| format!("along {c} ")).unwrap_or_default(), t.pivot.name()))
+            }
+        }
+    }
+
+    pub fn apply_tool(&mut self) {
+        let Some(t) = self.tool.clone() else { return };
+        if self.frame.is_none() {
+            return;
+        }
+        let mut said = String::new();
+        match &t.scope {
+            Scope::Objects(v) => {
+                for (k, &i) in v.iter().enumerate() {
+                    let (xf, s) = self.tool_xf(k);
+                    said = s;
+                    let mut m = t.orig[k].clone();
+                    edit::transform(&mut m, xf);
+                    if let Some(o) = self.scene.objects.get_mut(i) {
+                        o.mesh = m;
+                    }
+                }
+            }
+            Scope::Points(o, pts) => {
+                let (xf, s) = self.tool_xf(0);
+                said = s;
+                let mut m = t.orig[0].clone();
+                for &p in pts {
+                    m.positions[p as usize] = edit::apply(xf, m.positions[p as usize]);
+                }
+                if let Xf::Size(_, k) = xf {
+                    if k[0] * k[1] * k[2] < 0.0 && pts.len() == m.positions.len() {
+                        for f in &mut m.faces {
+                            f.v.reverse();
+                        }
+                    }
+                }
+                if let Some(ob) = self.scene.objects.get_mut(*o) {
+                    ob.mesh = m;
+                }
+            }
+        }
+        if let Some(t) = &mut self.tool {
+            t.said = said;
+        }
+        self.dirty = true;
+    }
+
+    pub fn confirm_tool(&mut self) {
+        if let Some(t) = self.tool.take() {
+            let s = t.said.clone();
+            self.note(format!("{s} · kept (U takes it back)"));
+        }
+    }
+    pub fn cancel_tool(&mut self) {
+        if self.tool.take().is_some() {
+            if let Some(s) = self.undo.pop() {
+                self.restore(s);
+            }
+            self.note("taken back");
+        }
+    }
+
+    /// The keys while a tool works; true when used.
+    fn tool_key(&mut self, k: Key) -> bool {
+        let Some(t) = self.tool.as_mut() else { return false };
+        let kind = t.kind;
+        match k {
+            Key::Enter => {
+                self.confirm_tool();
+                return true;
+            }
+            Key::Esc => {
+                self.cancel_tool();
+                return true;
+            }
+            Key::Char(c @ ('x' | 'y' | 'z' | 'X' | 'Y' | 'Z' | 'v' | 'V')) => {
+                let c = c.to_ascii_lowercase();
+                if c == 'v' && kind != Kind::Turn {
+                    return true;
+                }
+                t.axis = if t.axis == Some(c) {
+                    if kind == Kind::Turn {
+                        Some('v')
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(c)
+                };
+            }
+            Key::Char('c') | Key::Char('C') if matches!(t.scope, Scope::Objects(_)) => {
+                t.pivot = match t.pivot {
+                    Pivot::Foot => Pivot::Centre,
+                    Pivot::Centre if t.own.len() > 1 => Pivot::Own,
+                    Pivot::Centre | Pivot::Own if t.hit.is_some() => Pivot::Hit,
+                    _ => Pivot::Foot,
+                };
+            }
+            Key::Char(c) if c.is_ascii_digit() || c == '.' || (c == '-' && t.typed.is_empty()) => t.typed.push(c),
+            Key::Char('-') => {
+                // a minus after the number: the other way
+                t.typed = if t.typed.starts_with('-') { t.typed[1..].to_string() } else { format!("-{}", t.typed) };
+            }
+            Key::Backspace => {
+                t.typed.pop();
+            }
+            Key::Left | Key::Right | Key::ShiftLeft | Key::ShiftRight | Key::Up | Key::Down | Key::ShiftUp | Key::ShiftDown => {
+                let sign = if matches!(k, Key::Left | Key::ShiftLeft | Key::Down | Key::ShiftDown) { -1.0 } else { 1.0 };
+                let shift = matches!(k, Key::ShiftLeft | Key::ShiftRight | Key::ShiftUp | Key::ShiftDown);
+                let vertical = matches!(k, Key::Up | Key::Down | Key::ShiftUp | Key::ShiftDown);
+                match kind {
+                    Kind::Turn => t.keys += sign * if vertical { 90.0 } else if shift { 1.0 } else { 15.0 },
+                    Kind::Size => t.keys += sign * if shift { 0.1 } else { 1.0 },
+                    Kind::Grab => {
+                        let n = if shift { 5.0 } else { 1.0 };
+                        if vertical {
+                            t.m.1 -= sign * 2.0 * n;
+                        } else {
+                            t.m.0 += sign * n;
+                        }
+                    }
+                }
+            }
+            _ => return false,
+        }
+        self.apply_tool();
+        true
+    }
+
+    /// `/rot 90 y` and the `,` `.` keys: a turn at once, as one undo step.
+    pub fn turn_now(&mut self, deg: f64, axis: char, pivot: Pivot) {
+        let subj = self.subjects();
+        if subj.is_empty() {
+            return self.note("nothing to turn: put the cross on an object (or select some)");
+        }
+        self.start_tool_on(Kind::Turn, Scope::Objects(subj), true);
+        if let Some(t) = &mut self.tool {
+            t.axis = Some(axis);
+            t.pivot = pivot;
+            t.typed = format!("{deg}");
+        }
+        self.apply_tool();
+        self.confirm_tool();
+    }
+
+    // ---- the edit mode
+
+    pub fn enter_edit(&mut self) {
+        let obj = match self.aim_obj().or(match self.target {
+            Some(Tgt::Obj(i)) => Some(i),
+            _ => None,
+        }) {
+            Some(i) => i,
+            None => {
+                // nothing there: a new 1 m cube of the current material in front of the camera
+                let m = self.scene.palette[self.mat].clone();
+                let d = (self.unit * 30.0).max(2.0);
+                let at = add(self.cam.eye, mul(self.cam.f(), d));
+                self.push_undo();
+                let name = self.scene.fresh_name("cube");
+                self.scene.objects.push(Object::new(&name, Mesh::cube([1.0; 3], at, &m.name, &m.color)));
+                self.scene.objects.len() - 1
+            }
+        };
+        let back = (self.cam, self.target);
+        let inside = self.scene.objects[obj].mesh.bounds().contains(self.cam.eye);
+        self.vel = [0.0; 3];
+        self.sel.clear();
+        self.edit = Some(EditState { obj, mode: Mode::Faces, sel: Sel::default(), back });
+        if !inside {
+            self.set_target(Some(Tgt::Obj(obj)));
+        }
+        let o = &self.scene.objects[obj];
+        self.note(format!("edit {} · {} points, {} faces · 1 points 2 lines 3 faces · Q leaves", o.name, o.mesh.positions.len(), o.mesh.faces.len()));
+    }
+
+    pub fn leave_edit(&mut self) {
+        if let Some(e) = self.edit.take() {
+            if self.tool.is_some() {
+                self.confirm_tool();
+            }
+            let inside = self.scene.objects.get(e.obj).is_some_and(|o| o.mesh.bounds().contains(e.back.0.eye));
+            if !inside {
+                self.cam = e.back.0;
+                self.target = e.back.1;
+            }
+            self.vel = [0.0; 3];
+            self.note("edit mode off");
+        }
+    }
+
+    /// The point, line or face under a picture pixel in the edit mode.
+    fn edit_pick(&self, px: usize, py: usize) -> Option<(Mode, usize, (u32, u32))> {
+        let e = self.edit.as_ref()?;
+        let fr = self.frame.as_ref()?;
+        let m = &self.scene.objects[e.obj].mesh;
+        let (x, y) = (px as f64 + 0.5, py as f64 + 0.5);
+        match e.mode {
+            Mode::Points => {
+                let mut best = (3.5f64, None);
+                for (i, p) in m.positions.iter().enumerate() {
+                    let (sx, sy, z) = fr.cam.project(*p);
+                    if z <= fr.cam.near {
+                        continue;
+                    }
+                    let d = ((sx - x).powi(2) + (sy - y).powi(2)).sqrt();
+                    if d < best.0 {
+                        best = (d, Some(i));
+                    }
+                }
+                best.1.map(|i| (Mode::Points, i, (0, 0)))
+            }
+            Mode::Lines => {
+                let mut best = (2.5f64, None);
+                for l in edit::lines(m) {
+                    let a = fr.cam.project(m.positions[l.0 as usize]);
+                    let b = fr.cam.project(m.positions[l.1 as usize]);
+                    if a.2 <= fr.cam.near || b.2 <= fr.cam.near {
+                        continue;
+                    }
+                    let (vx, vy) = (b.0 - a.0, b.1 - a.1);
+                    let l2 = vx * vx + vy * vy;
+                    let t = if l2 < 1e-9 { 0.0 } else { (((x - a.0) * vx + (y - a.1) * vy) / l2).clamp(0.0, 1.0) };
+                    let d = ((a.0 + vx * t - x).powi(2) + (a.1 + vy * t - y).powi(2)).sqrt();
+                    if d < best.0 {
+                        best = (d, Some(l));
+                    }
+                }
+                best.1.map(|l| (Mode::Lines, 0, l))
+            }
+            Mode::Faces => {
+                let h = self.hit_at(px, py)?;
+                (h.0 == e.obj as i32 && h.1 >= 0).then_some((Mode::Faces, h.1 as usize, (0, 0)))
+            }
+        }
+    }
+
+    fn edit_click(&mut self, px: usize, py: usize, add: bool) {
+        let hit = self.edit_pick(px, py);
+        let Some(e) = self.edit.as_mut() else { return };
+        if !add {
+            let keep = hit.map(|h| match h.0 {
+                Mode::Points => e.sel.points.contains(&(h.1 as u32)),
+                Mode::Lines => e.sel.lines.contains(&h.2),
+                Mode::Faces => e.sel.faces.contains(&h.1),
+            });
+            if keep != Some(true) || e.sel.count(e.mode) > 1 {
+                e.sel.clear();
+            }
+        }
+        let Some((mode, i, l)) = hit else {
+            self.dirty = true;
+            return;
+        };
+        match mode {
+            Mode::Points => {
+                let x = i as u32;
+                if let Some(k) = e.sel.points.iter().position(|y| *y == x) {
+                    e.sel.points.remove(k);
+                } else {
+                    e.sel.points.push(x);
+                }
+            }
+            Mode::Lines => {
+                if let Some(k) = e.sel.lines.iter().position(|y| *y == l) {
+                    e.sel.lines.remove(k);
+                } else {
+                    e.sel.lines.push(l);
+                }
+            }
+            Mode::Faces => {
+                if let Some(k) = e.sel.faces.iter().position(|y| *y == i) {
+                    e.sel.faces.remove(k);
+                } else {
+                    e.sel.faces.push(i);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn edit_key(&mut self, k: Key) -> bool {
+        let Some(e) = self.edit.clone() else { return false };
+        let double = |a: &App, key: Key| a.last_key.is_some_and(|(lk, t)| lk == key && t.elapsed().as_millis() < 400);
+        match k {
+            Key::Char('1') | Key::Char('2') | Key::Char('3') => {
+                let mode = match k {
+                    Key::Char('1') => Mode::Points,
+                    Key::Char('2') => Mode::Lines,
+                    _ => Mode::Faces,
+                };
+                let ed = self.edit.as_mut().unwrap();
+                // the selection carries over as points where it can
+                let m = &self.scene.objects[e.obj].mesh;
+                let pts = edit::points_of(m, ed.mode, &ed.sel);
+                ed.sel.clear();
+                if mode == Mode::Points {
+                    ed.sel.points = pts;
+                }
+                ed.mode = mode;
+                self.dirty = true;
+            }
+            Key::Char('a') => {
+                let clear = double(self, k);
+                let m = &self.scene.objects[e.obj].mesh;
+                let all = edit::select_all(m, e.mode);
+                let ed = self.edit.as_mut().unwrap();
+                ed.sel = if clear { Sel::default() } else { all };
+                self.dirty = true;
+            }
+            Key::Char('g') => self.start_tool(Kind::Grab),
+            Key::Char('s') => self.start_tool(Kind::Size),
+            Key::Char('r') => self.start_tool(Kind::Turn),
+            Key::Char('e') => {
+                if e.mode != Mode::Faces || e.sel.faces.is_empty() {
+                    self.note("E pushes faces out: select faces first (3, click)");
+                } else {
+                    self.push_undo();
+                    let (pts, n) = edit::extrude(&mut self.scene.objects[e.obj].mesh, &e.sel.faces);
+                    self.start_tool_on(Kind::Grab, Scope::Points(e.obj, pts), false);
+                    if let Some(t) = &mut self.tool {
+                        t.axis = Some('n');
+                        t.normal = Some(n);
+                    }
+                    self.apply_tool();
+                }
+            }
+            Key::Char('f') => {
+                let m = &self.scene.objects[e.obj].mesh;
+                let pts = edit::points_of(m, e.mode, &e.sel);
+                if pts.len() < 3 || e.mode == Mode::Faces {
+                    self.note("F fills: select three or more points (1) or the lines round a hole (2)");
+                } else {
+                    self.push_undo();
+                    let f = edit::fill(&mut self.scene.objects[e.obj].mesh, &pts);
+                    let ed = self.edit.as_mut().unwrap();
+                    ed.mode = Mode::Faces;
+                    ed.sel = Sel { faces: f.into_iter().collect(), ..Default::default() };
+                    self.note("filled");
+                }
+            }
+            Key::Char('n') | Key::Alt('n') => {
+                self.push_undo();
+                let faces = if e.mode == Mode::Faces && !e.sel.faces.is_empty() { e.sel.faces.clone() } else { (0..self.scene.objects[e.obj].mesh.faces.len()).collect() };
+                edit::flip(&mut self.scene.objects[e.obj].mesh, &faces);
+                self.note(format!("{} faces turned round", faces.len()));
+            }
+            Key::Char('X') | Key::Delete => {
+                if e.sel.is_empty(e.mode) {
+                    self.note("nothing selected");
+                } else {
+                    self.push_undo();
+                    let n = edit::delete(&mut self.scene.objects[e.obj].mesh, e.mode, &e.sel);
+                    self.edit.as_mut().unwrap().sel.clear();
+                    if self.scene.objects[e.obj].mesh.faces.is_empty() {
+                        self.leave_edit();
+                        self.scene.objects.remove(e.obj);
+                        self.removed(&[e.obj]);
+                        self.note("the last face went: the object is gone");
+                    } else {
+                        self.note(format!("{n} faces deleted"));
+                    }
+                }
+            }
+            Key::Esc => {
+                if e.sel.is_empty(e.mode) {
+                    self.leave_edit();
+                } else {
+                    self.edit.as_mut().unwrap().sel.clear();
+                    self.dirty = true;
+                }
+            }
+            Key::Char('q') => self.leave_edit(),
+            Key::Char(c @ ('W' | 'A' | 'S' | 'D' | 'R' | 'F')) => self.speed_key(c.to_ascii_lowercase()),
+            _ => return false,
+        }
+        true
+    }
+
+    fn speed_key(&mut self, c: char) {
+        let s = self.unit;
+        match c {
+            'w' => self.vel[2] += s,
+            's' => self.vel[2] -= s,
+            'd' => self.vel[0] += s,
+            'a' => self.vel[0] -= s,
+            'r' => self.vel[1] += s,
+            'f' => self.vel[1] -= s,
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    /// Tab: the next target: the objects in view first, nearest the middle of the picture first.
+    fn next_target(&mut self, step: i64) {
+        let Some(fr) = self.frame.as_ref() else { return };
+        let (w, h) = (fr.img.w as f64, fr.img.h as f64);
+        let mut c: Vec<(Tgt, f64)> = vec![];
+        let mut rate = |t: Tgt, p: V3| {
+            let (x, y, z) = fr.cam.project(p);
+            let seen = z > 0.0 && x >= 0.0 && y >= 0.0 && x < w && y < h;
+            let d = if seen { ((x - w / 2.0).powi(2) + (y - h / 2.0).powi(2)).sqrt() } else { 1e9 + len(sub(p, fr.cam.eye)) };
+            c.push((t, d));
+        };
+        for (i, o) in self.scene.objects.iter().enumerate() {
+            if !o.mesh.positions.is_empty() && !self.solo.is_some_and(|s| s != i) {
+                rate(Tgt::Obj(i), o.mesh.bounds().center);
+            }
+        }
+        if let Some(sky) = &self.scene.sky {
+            for (i, p) in sky.points.iter().enumerate() {
+                if !p.name.is_empty() && p.b > 0.75 {
+                    rate(Tgt::Sky(i), p.at);
+                }
+            }
+        }
+        if c.is_empty() {
+            return self.note("nothing to target");
+        }
+        c.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        let k = match self.target.and_then(|t| c.iter().position(|x| x.0 == t)) {
+            Some(k) => (k as i64 + step).rem_euclid(c.len() as i64) as usize,
+            None => 0,
+        };
+        let t = c[k].0;
+        self.set_target(Some(t));
+        let n = self.tgt_name(t);
+        self.note(format!("◎ {n}"));
+    }
+
+    // ---- the store pane
+
+    pub fn store_list(&self) -> Vec<usize> {
+        self.store.search(&self.store_q)
+    }
+    pub fn store_item(&self) -> Option<String> {
+        let l = self.store_list();
+        l.get(self.store_at.min(l.len().saturating_sub(1))).map(|&k| self.store.items[k].id.clone())
+    }
+    fn store_key(&mut self, k: Key) -> bool {
+        let n = self.store_list().len();
+        match k {
+            Key::Up => self.store_at = self.store_at.saturating_sub(1),
+            Key::Down => self.store_at = (self.store_at + 1).min(n.saturating_sub(1)),
+            Key::PageUp => self.store_at = self.store_at.saturating_sub(8),
+            Key::PageDown => self.store_at = (self.store_at + 8).min(n.saturating_sub(1)),
+            Key::Home => self.store_at = 0,
+            Key::End => self.store_at = n.saturating_sub(1),
+            Key::Enter => {
+                if let Some(id) = self.store_item() {
+                    self.choose_brush(id);
+                }
+            }
+            Key::Tab | Key::BackTab => self.store_focus = false,
+            Key::Esc => {
+                if self.store_q.is_empty() {
+                    self.store_open = false;
+                    self.store_focus = false;
+                } else {
+                    self.store_q.clear();
+                    self.store_at = 0;
+                }
+            }
+            Key::Char('7') => {
+                self.store_open = false;
+                self.store_focus = false;
+            }
+            Key::Backspace => {
+                self.store_q.pop();
+                self.store_at = 0;
+            }
+            Key::Delete => {
+                let Some(id) = self.store_item() else { return true };
+                let again = self.store_del.as_ref().is_some_and(|(d, t)| *d == id && t.elapsed().as_secs() < 3);
+                if again {
+                    self.store_del = None;
+                    match self.store.remove(&id) {
+                        Ok(name) => {
+                            if self.brush.as_deref() == Some(&id) {
+                                self.brush = None;
+                            }
+                            self.note(format!("{name} is out of the store"));
+                        }
+                        Err(e) => self.note(e),
+                    }
+                    self.store_at = self.store_at.min(self.store_list().len().saturating_sub(1));
+                } else {
+                    let name = self.store.get(&id).map(|i| i.name.clone()).unwrap_or_default();
+                    self.store_del = Some((id, Instant::now()));
+                    self.note(format!("Delete again takes {name} out of the store"));
+                }
+            }
+            Key::Char(c) if !c.is_control() => {
+                self.store_q.push(c);
+                self.store_at = 0;
+            }
+            _ => return false,
+        }
+        self.dirty = true;
+        true
+    }
+
+    pub fn open_store(&mut self) {
+        self.want_library();
+        self.store_open = true;
+        self.store_focus = true;
+        self.palette_open = false;
+        if let Some(w) = self.store.warn.take() {
+            self.note(w);
+        } else if self.store.dir.is_none() {
+            self.note("no home folder: the store keeps models for this run only");
+        }
+        self.dirty = true;
+    }
+
+    // ---- the palette panel
+
+    fn palette_key(&mut self, k: Key) -> bool {
+        let n = self.scene.palette.len();
+        match k {
+            Key::Up => self.mat = (self.mat + n - 1) % n,
+            Key::Down => self.mat = (self.mat + 1) % n,
+            Key::Tab => self.prop = (self.prop + 1) % 5,
+            Key::BackTab => self.prop = (self.prop + 4) % 5,
+            Key::Left | Key::Right | Key::ShiftLeft | Key::ShiftRight => {
+                let d = match k {
+                    Key::Left => -0.05,
+                    Key::Right => 0.05,
+                    Key::ShiftLeft => -0.25,
+                    _ => 0.25,
+                };
+                self.push_undo();
+                let m = &mut self.scene.palette[self.mat];
+                let v = match self.prop {
+                    0 => &mut m.metal,
+                    1 => &mut m.rough,
+                    2 => &mut m.alpha,
+                    3 => &mut m.emit,
+                    _ => &mut m.soft,
+                };
+                let max = if self.prop == 3 { 5.0 } else { 1.0 };
+                *v = ((*v + d) * 100.0).round() / 100.0;
+                *v = v.clamp(0.0, max);
+            }
+            Key::Enter => self.paint(false),
+            Key::Esc | Key::Char('p') => self.palette_open = false,
+            _ => return false,
+        }
+        self.dirty = true;
+        true
+    }
+
+    // ---- the Enter box
+
+    pub fn submit(&mut self, text: String) {
+        let t = text.trim().to_string();
+        if t.is_empty() {
+            return;
+        }
+        if self.hist.last() != Some(&t) {
+            self.hist.push(t.clone());
+            if self.hist.len() > 200 {
+                self.hist.remove(0);
+            }
+            if let Some(f) = hist_file() {
+                let _ = std::fs::write(f, self.hist.join("\n") + "\n");
+            }
+        }
+        if t.starts_with('/') {
+            self.command(&t);
+        } else {
+            self.find(&t);
+        }
+    }
+
+    /// A plain word: the object (or sky object) whose name holds it becomes the target.
+    pub fn find(&mut self, q: &str) {
+        let q = fold(q);
+        let mut found: Vec<(Tgt, String)> = self.scene.objects.iter().enumerate().map(|(i, o)| (Tgt::Obj(i), fold(&o.name))).collect();
+        if let Some(sky) = &self.scene.sky {
+            found.extend(sky.points.iter().enumerate().filter(|(_, p)| !p.name.is_empty()).map(|(i, p)| (Tgt::Sky(i), fold(&format!("{} {}", p.name, p.kind)))));
+        }
+        let pick = found.iter().find(|x| x.1 == q).or_else(|| found.iter().find(|x| x.1.starts_with(&q))).or_else(|| found.iter().find(|x| x.1.contains(&q)));
+        match pick {
+            Some((t, _)) => {
+                let t = *t;
+                let n = found.iter().filter(|x| x.1.contains(&q)).count();
+                self.set_target(Some(t));
+                let name = self.tgt_name(t);
+                self.note(format!("◎ {name}{}", if n > 1 { format!(" ({} more match; Tab goes on)", n - 1) } else { String::new() }));
+            }
+            None => self.note(format!("nothing called \"{q}\"")),
+        }
+    }
+
+    // ---- the scene list and the model library
+
+    pub fn open_picker(&mut self, merge: bool) {
+        self.picker = Some(Picker { q: String::new(), at: 0, top: 0, merge });
+        self.want_library();
+        self.dirty = true;
+    }
+
+    /// The catalogue of the model library, once (the scene list and the store show it).
+    fn want_library(&mut self) {
+        if self.library.is_none() && !self.library_state.ends_with('…') {
+            self.library_state = "the model library: loading…".into();
+            self.spawn(|| Job::Catalogue(library::catalogue()));
+        }
+    }
+
+    /// The store's brush: a library model is fetched first (off the drawing thread).
+    fn choose_brush(&mut self, id: String) {
+        let name = self.store.get(&id).map(|i| i.name.clone()).unwrap_or_default();
+        if let Some(e) = self.store.library_entry(&id).cloned() {
+            if library::cached_text(&e).is_none() {
+                self.note(format!("fetching {}…", e.label));
+                self.spawn(move || Job::Fetched { id, result: library::model_text(&e).map(|_| ()) });
+                return;
+            }
+        }
+        self.brush = Some(id);
+        self.store_focus = false;
+        self.note(format!("M puts down {name} (the store stays open; 7 goes back to it)"));
+    }
+
+    fn spawn(&mut self, f: impl FnOnce() -> Job + Send + 'static) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        self.jobs.push(rx);
+    }
+
+    /// Something is on its way (the main loop then wakes up often).
+    pub fn busy(&self) -> bool {
+        !self.jobs.is_empty() || self.picker.is_some()
+    }
+
+    /// The entries of the list: the built-in models, then the library's.
+    pub fn picker_entries(&self) -> Vec<Entry> {
+        let mut l = builtin_entries();
+        if let Some(lib) = &self.library {
+            l.extend(lib.iter().cloned());
+        }
+        l
+    }
+
+    pub fn picker_list(&self) -> Vec<Entry> {
+        let all = self.picker_entries();
+        let q = self.picker.as_ref().map(|p| p.q.clone()).unwrap_or_default();
+        library::filter(&all, &q).into_iter().cloned().collect()
+    }
+
+    /// A scene by name that is not a built-in one: the library's (exact, then part of a name), else part of a built-in name.
+    fn load_named(&mut self, name: String, merge: bool) {
+        self.note(format!("loading {name}…"));
+        let known = self.library.clone();
+        self.spawn(move || {
+            let result = (|| {
+                let list = match known {
+                    Some(l) => l,
+                    None => library::catalogue().map(|c| c.0).unwrap_or_default(),
+                };
+                let q = fold(&name);
+                if let Some(e) = list.iter().find(|e| fold(&e.value) == q) {
+                    return library_scene(e);
+                }
+                if let Some(b) = builtin_hit(&q) {
+                    return load_scene(b);
+                }
+                match library::find(&list, &name) {
+                    Some(e) => library_scene(e),
+                    None if list.is_empty() => Err(format!("no scene \"{name}\": the model library is not reachable (/l)")),
+                    None => Err(format!("no scene \"{name}\" (/l lists them)")),
+                }
+            })();
+            Job::Scene { merge, result }
+        });
+    }
+
+    fn load_entry(&mut self, e: Entry, merge: bool) {
+        if e.file.is_none() {
+            match load_scene(&e.value) {
+                Ok(s) => self.take_scene(s, merge),
+                Err(err) => self.note(err),
+            }
+            return;
+        }
+        self.note(format!("loading {}…", e.label));
+        self.spawn(move || Job::Scene { merge, result: library_scene(&e) });
+    }
+
+    fn take_scene(&mut self, s: Scene, merge: bool) {
+        if merge {
+            self.push_undo();
+            for m in s.palette {
+                if self.scene.material(&m.name).is_none() {
+                    self.scene.palette.push(m);
+                }
+            }
+            let n = s.objects.len();
+            self.scene.objects.extend(s.objects);
+            self.dirty = true;
+            self.note(format!("{} objects added", n));
+        } else {
+            let name = s.name.clone();
+            let n = s.objects.len();
+            let sky = s.sky.is_some();
+            self.set_scene(s);
+            if !sky && n == 0 {
+                self.note(format!("{name}: no objects here (a story or a game of the web app)"));
+            }
+        }
+    }
+
+    /// What the background jobs brought.
+    pub fn poll(&mut self) {
+        let mut done = vec![];
+        let mut i = 0;
+        while i < self.jobs.len() {
+            match self.jobs[i].try_recv() {
+                Ok(j) => {
+                    done.push(j);
+                    self.jobs.remove(i);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.jobs.remove(i);
+                }
+                Err(TryRecvError::Empty) => i += 1,
+            }
+        }
+        for j in done {
+            self.dirty = true;
+            match j {
+                Job::Catalogue(Ok((list, from))) => {
+                    self.library_state = format!("{} library scenes · {from}", list.len());
+                    self.store.set_library(&list);
+                    self.library = Some(list);
+                }
+                Job::Catalogue(Err(e)) => self.library_state = e,
+                Job::Fetched { id, result: Ok(()) } => {
+                    self.preview = None;
+                    self.choose_brush(id);
+                }
+                Job::Fetched { result: Err(e), .. } => self.note(e),
+                Job::Scene { merge, result: Ok(s) } => self.take_scene(s, merge),
+                Job::Scene { result: Err(e), .. } => self.note(e),
+            }
+        }
+    }
+
+    fn picker_key(&mut self, k: Key) {
+        let n = self.picker_list().len();
+        let page = self.size.1.saturating_sub(8).max(1);
+        let Some(p) = self.picker.as_mut() else { return };
+        match k {
+            Key::Esc => self.picker = None,
+            Key::Up => p.at = p.at.saturating_sub(1),
+            Key::Down => p.at = (p.at + 1).min(n.saturating_sub(1)),
+            Key::PageUp => p.at = p.at.saturating_sub(page),
+            Key::PageDown => p.at = (p.at + page).min(n.saturating_sub(1)),
+            Key::Home => p.at = 0,
+            Key::End => p.at = n.saturating_sub(1),
+            Key::Backspace => {
+                p.q.pop();
+                p.at = 0;
+            }
+            Key::Char(c) => {
+                p.q.push(c);
+                p.at = 0;
+            }
+            Key::Enter => {
+                let (at, merge) = (p.at, p.merge);
+                if let Some(e) = self.picker_list().into_iter().nth(at) {
+                    self.picker = None;
+                    self.load_entry(e, merge);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn command(&mut self, t: &str) {
+        let mut parts = t.split_whitespace();
+        let cmd = parts.next().unwrap_or("").trim_start_matches('/');
+        let rest: Vec<String> = parts.map(String::from).collect();
+        let arg = rest.join(" ");
+        match cmd {
+            "" => self.note("/l scene · /w [file] · /new · /store … · /rot deg [x|y|z] · /md file · /help [word] · /q — /help commands"),
+            "l" | "load" | "merge" => {
+                if arg.is_empty() {
+                    return self.open_picker(cmd == "merge");
+                }
+                let a = arg.trim();
+                let builtin = MODELS.iter().any(|(n, _)| *n == a.to_lowercase()) || a.contains('/') || a.ends_with(".json") || a.ends_with(".3draft") || std::path::Path::new(a).exists();
+                if !builtin {
+                    // the library first (an exact name there beats part of a built-in name), off the drawing thread
+                    return self.load_named(a.to_string(), cmd == "merge");
+                }
+                match load_scene(&arg) {
+                    Ok(s) if cmd == "merge" => {
+                        self.push_undo();
+                        for m in s.palette {
+                            if self.scene.material(&m.name).is_none() {
+                                self.scene.palette.push(m);
+                            }
+                        }
+                        let n = s.objects.len();
+                        self.scene.objects.extend(s.objects);
+                        self.dirty = true;
+                        self.note(format!("{} objects added", n));
+                    }
+                    Ok(s) => self.set_scene(s),
+                    Err(e) => self.note(e),
+                }
+            }
+            "new" => {
+                let mut s = Scene::empty(if arg.is_empty() { "untitled" } else { &arg });
+                s.palette = self.scene.palette.clone();
+                self.set_scene(s);
+                self.note("an empty scene: M puts a prism down, 7 opens the store, Q makes a cube to edit");
+            }
+            "w" | "save" => {
+                let path = if !arg.is_empty() {
+                    arg.clone()
+                } else if let Some(f) = self.scene.file.clone() {
+                    f
+                } else {
+                    format!("{}.3draft", self.scene.name.replace([' ', '/'], "-"))
+                };
+                match self.scene.save(&path) {
+                    Ok(n) => {
+                        self.scene.file = Some(path.clone());
+                        self.note(format!("saved {path} ({} kB)", n / 1024));
+                    }
+                    Err(e) => self.note(e),
+                }
+            }
+            "ls" | "objects" => {
+                let names: Vec<String> = self.scene.objects.iter().map(|o| o.name.clone()).collect();
+                self.note(format!("{} objects: {}", names.len(), names.join(" · ")));
+            }
+            "fit" | "reset" => {
+                self.fit();
+                self.dirty = true;
+            }
+            "view" => {
+                let (y, p) = match arg.as_str() {
+                    "front" => (0.0, 0.0),
+                    "back" => (180.0, 0.0),
+                    "right" => (-90.0, 0.0),
+                    "left" => (90.0, 0.0),
+                    "top" => (0.0, -89.9),
+                    "bottom" => (0.0, 89.9),
+                    "iso" => (45.0, -35.26),
+                    _ => return self.note("/view front back left right top bottom iso"),
+                };
+                let c = match self.target.and_then(|t| self.tgt_pos(t)) {
+                    Some(p) => p,
+                    None => self.scene.bounds().center,
+                };
+                let d = len(sub(c, self.cam.eye)).max(self.unit);
+                self.cam.yaw = y * DEG;
+                self.cam.pitch = p * DEG;
+                self.cam.eye = sub(c, mul(self.cam.f(), d));
+                self.vel = [0.0; 3];
+                self.dirty = true;
+            }
+            "outline" | "edges" => {
+                self.outline = match arg.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => !self.outline,
+                };
+                self.note(format!("outline {}", if self.outline { "on" } else { "off" }));
+            }
+            "fov" | "zoom" => {
+                let v: f64 = arg.parse().unwrap_or(0.0);
+                if cmd == "zoom" && v > 0.0 {
+                    self.cam.fov = (60.0 / v).clamp(0.5, 150.0) * DEG;
+                } else if v > 0.0 {
+                    self.cam.fov = v.clamp(0.5, 150.0) * DEG;
+                }
+                self.note(format!("field of view {:.1}°", self.cam.fov / DEG));
+            }
+            "rot" | "turn" => {
+                let deg: Option<f64> = rest.first().and_then(|s| s.parse().ok());
+                let Some(deg) = deg else { return self.note("/rot degrees [x|y|z] [foot|centre|own] — the selection or the object under the cross") };
+                let axis = rest.iter().skip(1).find_map(|w| match w.as_str() {
+                    "x" | "y" | "z" => w.chars().next(),
+                    _ => None,
+                });
+                let pivot = if rest.iter().any(|w| w.starts_with("cent") || w == "middle") {
+                    Pivot::Centre
+                } else if rest.iter().any(|w| w == "own" || w == "each") {
+                    Pivot::Own
+                } else {
+                    Pivot::Foot
+                };
+                self.turn_now(deg, axis.unwrap_or('y'), pivot);
+            }
+            "mat" | "material" => {
+                // /mat name [#hex]: choose it, recolour it, or make it
+                let Some(name) = rest.first() else { return self.note("/mat name [#rrggbb]") };
+                let hex = rest.get(1).filter(|h| h.starts_with('#') && (h.len() == 4 || h.len() == 7)).cloned();
+                if let Some(k) = self.scene.palette.iter().position(|m| &m.name == name) {
+                    self.mat = k;
+                    if let Some(h) = hex {
+                        self.push_undo();
+                        self.scene.palette[k].color = h.clone();
+                        for o in &mut self.scene.objects {
+                            for f in &mut o.mesh.faces {
+                                if f.mat.as_deref() == Some(name) {
+                                    f.color = Some(h.clone());
+                                }
+                            }
+                        }
+                        self.dirty = true;
+                    }
+                    self.note(format!("material {name}"));
+                } else {
+                    self.push_undo();
+                    self.scene.palette.push(Material::new(name, hex.as_deref().unwrap_or("#c8c8c8"), 0.0, 0.7, 1.0, 0.0));
+                    self.mat = self.scene.palette.len() - 1;
+                    self.note(format!("new material {name}"));
+                }
+            }
+            "store" | "s" => self.store_command(&rest),
+            "keep" => {
+                let (tags, words): (Vec<String>, Vec<String>) = rest.iter().cloned().partition(|w| w.starts_with('#'));
+                let tags = tags.iter().map(|t| t.trim_start_matches('#').to_string()).collect();
+                self.keep(if words.is_empty() { None } else { Some(words.join(" ")) }, tags);
+            }
+            "md" => {
+                if arg.is_empty() {
+                    return self.note("/md file.md: shows a markdown (or code) file in the help panel");
+                }
+                match std::fs::read_to_string(&arg) {
+                    Ok(text) => {
+                        self.help.show(&arg, &text);
+                        self.help_on = true;
+                        self.dirty = true;
+                    }
+                    Err(e) => self.note(format!("{arg}: {e}")),
+                }
+            }
+            "help" | "h" | "keys" => {
+                if arg.is_empty() {
+                    self.help.open(if cmd == "keys" { "flying.md" } else { "index.md" }, None);
+                } else {
+                    match self.help.find(&arg) {
+                        Some((f, place)) => self.help.open(&f, Some(&place)),
+                        None => return self.note(format!("\"{arg}\" is not in the help")),
+                    }
+                }
+                self.help_on = true;
+                self.dirty = true;
+            }
+            "q" | "quit" | "exit" => self.quit = true,
+            _ => self.note(format!("no command /{cmd} (/help commands)")),
+        }
+    }
+
+    fn store_command(&mut self, rest: &[String]) {
+        let sub = rest.first().map(|s| s.as_str()).unwrap_or("");
+        let args: Vec<String> = rest.iter().skip(1).cloned().collect();
+        match sub {
+            "" | "open" => self.open_store(),
+            "add" | "keep" => {
+                let (tags, words): (Vec<String>, Vec<String>) = args.into_iter().partition(|w| w.starts_with('#'));
+                let tags = tags.iter().map(|t| t.trim_start_matches('#').to_string()).collect();
+                self.keep(if words.is_empty() { None } else { Some(words.join(" ")) }, tags);
+            }
+            "find" | "search" => {
+                self.store_q = args.join(" ");
+                self.store_at = 0;
+                self.open_store();
+            }
+            "rm" | "remove" | "rename" | "tag" | "use" => {
+                let Some(id) = self.store_item() else { return self.note("the store is empty") };
+                let r = match sub {
+                    "rm" | "remove" => self.store.remove(&id).map(|n| format!("{n} is out of the store")),
+                    "rename" => self.store.rename(&id, &args.join(" ")).map(|_| format!("renamed to {}", args.join(" "))),
+                    "tag" => self.store.tag(&id, &args).map(|t| format!("tags: {}", t.join(" "))),
+                    _ => {
+                        let n = self.store.get(&id).map(|i| i.name.clone()).unwrap_or_default();
+                        self.brush = Some(id.clone());
+                        Ok(format!("M puts down {n}"))
+                    }
+                };
+                match r {
+                    Ok(s) => self.note(s),
+                    Err(e) => self.note(e),
+                }
+                self.store_at = self.store_at.min(self.store_list().len().saturating_sub(1));
+            }
+            "prism" | "none" => {
+                self.brush = None;
+                self.note("M puts down a prism of the current material");
+            }
+            "where" | "dir" => {
+                let d = self.store.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "nowhere: this run only".into());
+                self.note(format!("the store: {d}"));
+            }
+            _ => self.note("/store [open|add name #tag|find words|use|rename name|tag +a -b|rm|prism|where]"),
+        }
+        self.dirty = true;
+    }
+
+    pub fn set_scene(&mut self, s: Scene) {
+        let info = if let Some(sky) = &s.sky { format!("{}: {} sky objects (seen from its start)", s.name, sky.points.iter().filter(|p| !p.name.is_empty()).count()) } else { format!("{}: {} objects, {} faces", s.name, s.objects.len(), s.face_count()) };
+        self.scene = s;
+        self.edit = None;
+        self.tool = None;
+        self.sel.clear();
+        self.hover = None;
+        self.solo = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.mat = self.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
+        self.frame = None;
+        self.fit();
+        self.dirty = true;
+        self.note(info);
+    }
+
+    // ---- input
+
+    pub fn event(&mut self, e: Ev) {
+        match e {
+            Ev::Key(k) => self.key(k),
+            Ev::Paste(c) => {
+                if let Line::Prompt { text, .. } = &mut self.line {
+                    if c != '\n' {
+                        text.push(c);
+                    }
+                    self.dirty = true;
+                }
+            }
+            Ev::Mouse { b, x, y, release } => self.mouse_ev(b, x.saturating_sub(1), y.saturating_sub(1), release),
+        }
+    }
+
+    pub fn key(&mut self, k: Key) {
+        self.dirty = true;
+        if k == Key::Ctrl('c') {
+            self.quit = true;
+            return;
+        }
+        // the Enter box
+        if let Line::Prompt { text, hist } = &mut self.line {
+            match k {
+                Key::Enter => {
+                    let t = std::mem::take(text);
+                    self.line = Line::Idle;
+                    self.submit(t);
+                }
+                Key::Esc => self.line = Line::Idle,
+                Key::Backspace => {
+                    text.pop();
+                    *hist = None;
+                }
+                Key::Up | Key::Down => {
+                    if !self.hist.is_empty() && (text.is_empty() || hist.is_some()) {
+                        let n = self.hist.len();
+                        let at = match (*hist, k) {
+                            (None, Key::Up) => Some(n - 1),
+                            (None, _) => None,
+                            (Some(i), Key::Up) => Some(i.saturating_sub(1)),
+                            (Some(i), _) if i + 1 < n => Some(i + 1),
+                            _ => None,
+                        };
+                        *hist = at;
+                        *text = at.map(|i| self.hist[i].clone()).unwrap_or_default();
+                    }
+                }
+                Key::Char(c) => {
+                    text.push(c);
+                    *hist = None;
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.picker.is_some() {
+            self.picker_key(k);
+            return;
+        }
+        if self.help_on {
+            if k == Key::Enter {
+                self.line = Line::Prompt { text: String::new(), hist: None };
+                return;
+            }
+            let rows = self.size.1.saturating_sub(1);
+            if let help::Answer::Close = self.help.key(k, rows) {
+                self.help_on = false;
+            }
+            return;
+        }
+        if self.tool.is_some() && self.tool_key(k) {
+            return;
+        }
+        if k == Key::Char('?') {
+            self.help_on = true;
+            return;
+        }
+        if self.store_open && self.store_focus && self.store_key(k) {
+            return;
+        }
+        if self.palette_open && self.palette_key(k) {
+            return;
+        }
+        if self.edit.is_some() {
+            if self.edit_key(k) {
+                self.last_key = Some((k, Instant::now()));
+                return;
+            }
+            // what changes other objects waits until the edit mode is left
+            if matches!(k, Key::Char('m' | 'k' | 'b' | 'g' | 'r' | 's' | ',' | '.' | '<' | '>' | '7' | 'X') | Key::Ctrl('d')) {
+                self.note("Q leaves the edit mode first");
+                return;
+            }
+        }
+        let objects_selected = !self.sel.is_empty();
+        match k {
+            Key::Enter => self.line = Line::Prompt { text: String::new(), hist: None },
+            Key::Char('?') => {
+                self.help_on = true;
+            }
+            Key::Char(c) if STEP_KEYS.contains(c) && !(objects_selected && (c == 'r' || c == 's')) => self.speed_key(c),
+            Key::Char(c @ ('R' | 'S' | 'W' | 'A' | 'D' | 'F')) => self.speed_key(c.to_ascii_lowercase()),
+            Key::Char('r') => self.start_tool(Kind::Turn),
+            Key::Char('s') => self.start_tool(Kind::Size),
+            Key::Char('g') => self.start_tool(Kind::Grab),
+            Key::Char(' ') => {
+                self.vel = [0.0; 3];
+            }
+            Key::Char(',') | Key::Char('.') | Key::Char('<') | Key::Char('>') => {
+                let d = match k {
+                    Key::Char(',') => 15.0,
+                    Key::Char('.') => -15.0,
+                    Key::Char('<') => 90.0,
+                    _ => -90.0,
+                };
+                self.turn_now(d, 'y', Pivot::Own);
+            }
+            Key::Char('t') => {
+                let t = self.aim_tgt();
+                if t.is_none() {
+                    self.note("nothing under the cross");
+                } else {
+                    self.set_target(t);
+                    let n = self.tgt_name(t.unwrap());
+                    self.note(format!("◎ {n}"));
+                }
+            }
+            Key::Tab => self.next_target(1),
+            Key::BackTab => self.next_target(-1),
+            Key::Esc => {
+                if self.palette_open {
+                    self.palette_open = false;
+                } else if self.target.is_some() {
+                    self.target = None;
+                    self.note("free flight");
+                } else if !self.sel.is_empty() {
+                    self.sel.clear();
+                } else if self.store_open {
+                    self.store_open = false;
+                }
+            }
+            Key::Char('b') => match self.aim_obj() {
+                Some(i) => {
+                    if let Some(k) = self.sel.iter().position(|&s| s == i) {
+                        self.sel.remove(k);
+                    } else {
+                        self.sel.push(i);
+                    }
+                    let n = self.sel.len();
+                    self.note(format!("{n} selected · G move · R turn · S size · K keep in the store · Esc clears"));
+                }
+                None => self.sel.clear(),
+            },
+            Key::Char('m') => self.put_brush(),
+            Key::Char('k') => self.keep(None, vec![]),
+            Key::Char('7') => {
+                if self.store_open && !self.store_focus {
+                    self.store_focus = true;
+                } else if self.store_open {
+                    self.store_open = false;
+                    self.store_focus = false;
+                } else {
+                    self.open_store();
+                }
+            }
+            Key::Char('p') => {
+                self.palette_open = !self.palette_open;
+            }
+            Key::Char('i') => self.pick_material(),
+            Key::Char('X') | Key::Delete => self.delete(),
+            Key::Ctrl('d') => self.duplicate(),
+            Key::Ctrl('s') => self.command("/w"),
+            Key::Char('u') | Key::Backspace => self.undo(),
+            Key::Char('U') | Key::Ctrl('y') => self.redo(),
+            Key::Char('o') => self.toggle_ghost(false),
+            Key::Char('O') => self.toggle_ghost(true),
+            Key::Char('/') => {
+                self.solo = match (self.solo, self.aim_obj()) {
+                    (Some(_), _) => None,
+                    (None, Some(i)) => Some(i),
+                    (None, None) => None,
+                };
+            }
+            Key::Char('z') => self.zen = !self.zen,
+            Key::Char('l') => {
+                self.scene.light = !self.scene.light;
+                self.note(if self.scene.light { "light on" } else { "light off: only what glows shows" });
+            }
+            Key::Char('L') => {
+                self.outline = !self.outline;
+                self.note(format!("outline {}", if self.outline { "on" } else { "off" }));
+            }
+            Key::Char('c') => {
+                self.scene.glow = !self.scene.glow;
+                self.note(if self.scene.glow { "glow on: emitting faces light what is near them" } else { "glow off" });
+            }
+            Key::Char('q') => self.enter_edit(),
+            Key::Left => self.turn(-5.0 * DEG, 0.0),
+            Key::Right => self.turn(5.0 * DEG, 0.0),
+            Key::Up => self.turn(0.0, 5.0 * DEG),
+            Key::Down => self.turn(0.0, -5.0 * DEG),
+            Key::ShiftLeft => self.turn(-1.0 * DEG, 0.0),
+            Key::ShiftRight => self.turn(1.0 * DEG, 0.0),
+            Key::ShiftUp => self.turn(0.0, 1.0 * DEG),
+            Key::ShiftDown => self.turn(0.0, -1.0 * DEG),
+            Key::PageUp => self.dolly(0.15),
+            Key::PageDown => self.dolly(-0.15),
+            Key::Home => self.fit(),
+            _ => {}
+        }
+        self.last_key = Some((k, Instant::now()));
+    }
+
+    pub fn mouse_ev(&mut self, b: u32, x: usize, y: usize, release: bool) {
+        let motion = b & 32 != 0;
+        let wheel = b & 64 != 0;
+        let button = b & 3;
+        let shift = b & 4 != 0;
+        let ctrl = b & 16 != 0;
+        if self.help_on {
+            if wheel {
+                let rows = self.size.1;
+                self.help.scroll(if button == 0 { -3 } else { 3 }, rows);
+            } else if !motion && !release && button == 0 && y == 0 {
+                self.help.click(x);
+            }
+            self.dirty = true;
+            return;
+        }
+        let x0 = self.frame.as_ref().map(|f| f.x0).unwrap_or(0);
+        let in_store = self.store_open && x < x0;
+        if in_store {
+            self.store_mouse(b, x, y, release);
+            return;
+        }
+        self.mouse = Some((x, y));
+        if self.store_open && !motion && !release {
+            self.store_focus = false;
+        }
+        if wheel {
+            if self.tool.is_some() {
+                let k = if button == 0 { Key::Right } else { Key::Left };
+                self.tool_key(if matches!(self.tool.as_ref().map(|t| t.kind), Some(Kind::Size)) { if button == 0 { Key::Up } else { Key::Down } } else { k });
+                return;
+            }
+            self.dolly(if button == 0 { 0.12 } else { -0.12 });
+            return;
+        }
+        let px = self.aim_px();
+        // a tool follows the pointer; a click keeps it, the right button takes it back
+        if let Some(t) = &mut self.tool {
+            if let Some((ax, ay)) = px {
+                let (ax, ay) = (ax as f64 + 0.5, ay as f64 + 0.5);
+                if t.kind == Kind::Turn && t.m0 == t.m && motion {
+                    // (the first move of a turn started on its pivot sets where it starts from)
+                }
+                t.m = (ax, ay);
+                t.snap = shift;
+            }
+            if !motion && !release && button == 0 {
+                self.confirm_tool();
+            } else if !motion && !release && button == 2 {
+                self.cancel_tool();
+            } else {
+                self.apply_tool();
+            }
+            return;
+        }
+        if motion {
+            if let Some((dx0, dy0, _)) = self.drag {
+                if button == 0 {
+                    let (dx, dy) = (x as f64 - dx0 as f64, y as f64 - dy0 as f64);
+                    if dx != 0.0 || dy != 0.0 {
+                        let k = self.cam.fov / (60.0 * DEG);
+                        self.turn(dx * 3.0 * DEG * k, -dy * 6.0 * DEG * k);
+                        self.drag = Some((x, y, true));
+                    }
+                    return;
+                }
+            }
+            // the object under the pointer lights up (with Ctrl+Alt held and the palette open: painted)
+            let h = self.aim_obj();
+            if h != self.hover {
+                self.hover = h;
+                self.dirty = true;
+            }
+            if self.edit.is_some() {
+                self.dirty = true;
+            }
+            return;
+        }
+        if button == 0 && !release {
+            if ctrl {
+                self.paint(shift);
+                return;
+            }
+            self.drag = Some((x, y, false));
+            return;
+        }
+        if button == 2 && !release {
+            // the right button: target what is under it
+            if let Some(t) = self.aim_tgt() {
+                self.set_target(Some(t));
+                let n = self.tgt_name(t);
+                self.note(format!("◎ {n}"));
+            }
+            return;
+        }
+        if release {
+            if let Some((_, _, moved)) = self.drag.take() {
+                if moved {
+                    return;
+                }
+                let double = self.last_click.is_some_and(|(cx, cy, t)| cx == x && cy == y && t.elapsed().as_millis() < 400);
+                self.last_click = Some((x, y, Instant::now()));
+                let Some((px, py)) = px else { return };
+                if self.edit.is_some() {
+                    self.edit_click(px, py, shift);
+                    return;
+                }
+                if double {
+                    match self.aim_tgt() {
+                        Some(t) => {
+                            self.set_target(Some(t));
+                            let n = self.tgt_name(t);
+                            self.note(format!("◎ {n}"));
+                        }
+                        None => {
+                            self.fit();
+                        }
+                    }
+                    return;
+                }
+                match self.aim_obj() {
+                    Some(i) if shift => {
+                        if let Some(k) = self.sel.iter().position(|&s| s == i) {
+                            self.sel.remove(k);
+                        } else {
+                            self.sel.push(i);
+                        }
+                    }
+                    Some(i) => {
+                        self.sel = vec![i];
+                        let n = self.scene.objects[i].name.clone();
+                        self.note(format!("{n} · G move · R turn · S size · , . turn 15° · K keep · Shift+X delete"));
+                    }
+                    None => {
+                        if let Some(t @ Tgt::Sky(_)) = self.aim_tgt() {
+                            self.set_target(Some(t));
+                            let n = self.tgt_name(t);
+                            self.note(format!("◎ {n}"));
+                        } else {
+                            self.sel.clear();
+                        }
+                    }
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn store_mouse(&mut self, b: u32, _x: usize, y: usize, release: bool) {
+        let motion = b & 32 != 0;
+        let wheel = b & 64 != 0;
+        if wheel {
+            let n = self.store_list().len();
+            self.store_at = if b & 1 == 0 { self.store_at.saturating_sub(1) } else { (self.store_at + 1).min(n.saturating_sub(1)) };
+            self.dirty = true;
+            return;
+        }
+        if motion || release || b & 3 != 0 {
+            return;
+        }
+        self.store_focus = true;
+        // rows: 0 header, 1 find, 2… the list
+        if y >= 2 {
+            let k = self.store_top + y - 2;
+            if k < self.store_list().len() {
+                let double = self.store_at == k && self.last_click.is_some_and(|(_, cy, t)| cy == y && t.elapsed().as_millis() < 400);
+                self.store_at = k;
+                if double {
+                    self.store_key(Key::Enter);
+                }
+            }
+        }
+        self.last_click = Some((0, y, Instant::now()));
+        self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app(scene: &str) -> App {
+        library_fixture();
+        let mut a = App::new(load_scene(scene).unwrap(), Store::open(None));
+        a.draw(100, 32);
+        a
+    }
+    fn keys(a: &mut App, s: &str) {
+        for c in s.chars() {
+            a.key(match c {
+                '\n' => Key::Enter,
+                '\x1b' => Key::Esc,
+                c => Key::Char(c),
+            });
+            a.draw(100, 32);
+        }
+    }
+    /// the test copy of the model library (testdata/library: the models that used to be built in, and two more)
+    fn library_fixture() -> std::path::PathBuf {
+        let d = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/library"));
+        std::env::set_var("SPI3DERR_LIBRARY", &d);
+        d
+    }
+    fn wait_jobs(a: &mut App) {
+        for _ in 0..500 {
+            a.poll();
+            if a.jobs.is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("a job did not finish");
+    }
+
+    #[test]
+    fn the_pointer_feels_the_see_through_sea_unless_o_lets_it_through() {
+        let mut a = app("globe");
+        let sea = a.scene.objects.iter().position(|o| o.name == "Ocean").unwrap();
+        a.draw(120, 44);
+        let fr = a.frame.as_ref().unwrap();
+        // a pixel where the sea is the nearest surface
+        let k = (0..fr.img.obj.len()).find(|&k| fr.img.obj[k] == sea as i32).expect("the sea is felt somewhere");
+        let (x, y) = (k % fr.img.w, k / fr.img.w);
+        assert_eq!(a.hit_at(x, y & !1).map(|h| h.0), Some(sea as i32));
+        // the outline is off by default, as in spider-paint's picture
+        assert!(!a.outline);
+        // made a ghost (O): the pointer goes through it to what is behind (or nothing)
+        a.scene.objects[sea].ghost = true;
+        a.draw(120, 44);
+        let fr = a.frame.as_ref().unwrap();
+        assert!(!fr.img.obj.contains(&(sea as i32)));
+    }
+
+    /// `cargo test --release frame_bench -- --ignored --nocapture`: the whole frame (picture, overlays, panels) and the
+    /// terminal diff, 240 frames turning 0.5° each, at 120 × 40 cells (as spi3derr--gpt6's --bench)
+    #[test]
+    #[ignore]
+    fn frame_bench() {
+        let (cols, rows): (usize, usize) = std::env::var("BENCH_SIZE").ok().and_then(|v| v.split_once('x').map(|(c, r)| (c.parse().unwrap(), r.parse().unwrap()))).unwrap_or((120, 40));
+        for name in ["globe", "bridge", "command-bridge", "mechanics"] {
+            let mut a = app(name);
+            a.zen = true;
+            let mut bytes = 0;
+            let mut prev: Option<crate::term::Grid> = None;
+            let (mut draw, mut diff) = (0.0, 0.0);
+            let n = 240;
+            for _ in 0..n {
+                a.cam.yaw += 0.5 * DEG;
+                let t = Instant::now();
+                let g = a.draw(cols, rows + 1);
+                draw += t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                let s = crate::term::diff(prev.as_ref(), &g);
+                diff += t.elapsed().as_secs_f64();
+                bytes += s.len();
+                prev = Some(g);
+            }
+            eprintln!("{name:16} {cols}×{rows} draw {:.2} ms/frame ({:.0} fps) · diff {:.3} ms · {} bytes/frame", draw * 1000.0 / n as f64, n as f64 / draw, diff * 1000.0 / n as f64, bytes / n);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn hover_bench() {
+        let mut a = app("globe");
+        a.draw(150, 57);
+        a.dolly(0.12);
+        a.dolly(0.12);
+        a.draw(150, 57);
+        let mut prev = Some(a.draw(150, 57));
+        let mut bytes = 0;
+        for x in 20..130 {
+            a.mouse_ev(32 + 3, x + 1, 29, false);
+            let g = a.draw(150, 57);
+            bytes += crate::term::diff(prev.as_ref(), &g).len();
+            prev = Some(g);
+        }
+        eprintln!("pointer across the globe: {} kB written, {} B a move", bytes / 1024, bytes / 110);
+        for x in [20usize, 50, 75, 100, 130] {
+            for y in [10usize, 28, 45] {
+                a.mouse_ev(32 + 3, x + 1, y + 1, false);
+                let t = Instant::now();
+                for _ in 0..5 {
+                    a.dirty = true;
+                    a.draw(150, 57);
+                }
+                eprintln!("x {x:3} y {y:2}: {:.2} ms  hover {:?}", t.elapsed().as_secs_f64() * 200.0, a.hover);
+            }
+        }
+    }
+
+    #[test]
+    fn load_with_no_name_lists_the_built_in_and_the_library_scenes() {
+        library_fixture();
+        let mut a = app("bridge");
+        a.command("/l");
+        assert!(a.picker.is_some());
+        wait_jobs(&mut a);
+        let all = a.picker_entries();
+        assert_eq!(all.len(), MODELS.len() + 12);
+        assert!(a.library_state.contains("12 library scenes"));
+        let g = a.draw(100, 32);
+        let text = crate::view::lines_of(&g).join("\n");
+        assert!(text.contains("load a scene") && text.contains("LARK test lander") && text.contains("globe"));
+        // typing finds, Enter opens it (off the drawing thread)
+        keys(&mut a, "dock");
+        assert_eq!(a.picker_list().len(), 1);
+        keys(&mut a, "\n");
+        assert!(a.picker.is_none());
+        wait_jobs(&mut a);
+        assert!(!a.scene.objects.is_empty());
+        assert!(a.scene.file.is_none(), "a library scene is not saved over the cache");
+        // Esc closes the list
+        a.command("/l");
+        keys(&mut a, "\x1b");
+        assert!(a.picker.is_none());
+    }
+
+    #[test]
+    fn the_store_shows_the_library_and_a_library_model_becomes_the_brush() {
+        let mut a = app("globe");
+        a.open_store();
+        wait_jobs(&mut a);
+        let lib: Vec<String> = a.store.items.iter().filter(|i| i.id.starts_with("lib:")).map(|i| i.name.clone()).collect();
+        assert_eq!(lib.len(), 11, "the scenes of the library, not its story");
+        assert!(lib.contains(&"lark-test".to_string()));
+        // after the stock and before nothing: the library comes last
+        let order = a.store.search("");
+        assert!(a.store.items[*order.last().unwrap()].id.starts_with("lib:"));
+        assert!(a.store.items[order[0]].id.starts_with("stock:"));
+        // found by typing, Enter makes it the brush (here without the network: the local copy)
+        a.store_q = "lark".into();
+        a.store_at = 0;
+        assert_eq!(a.store_item().as_deref(), Some("lib:lark-test"));
+        a.key(Key::Enter);
+        wait_jobs(&mut a);
+        assert_eq!(a.brush.as_deref(), Some("lib:lark-test"));
+        let (objs, _) = a.store.peek("lib:lark-test").unwrap();
+        let mut b = objs[0].mesh.bounds();
+        for o in &objs {
+            let ob = o.mesh.bounds();
+            b.min = [b.min[0].min(ob.min[0]), b.min[1].min(ob.min[1]), b.min[2].min(ob.min[2])];
+        }
+        assert!(b.min[1].abs() < 1e-9, "its foot at the origin");
+        assert!(a.store.remove("lib:lark-test").is_err(), "the library is not ours to remove");
+        let g = a.draw(100, 32);
+        assert!(crate::view::lines_of(&g).join("\n").contains("library"));
+    }
+
+    #[test]
+    fn load_by_name_finds_a_library_scene_and_merge_adds_it() {
+        library_fixture();
+        let mut a = app("globe");
+        a.command("/l lark");
+        wait_jobs(&mut a);
+        assert_eq!(a.scene.name, "LARK test");
+        let n = a.scene.objects.len();
+        a.command("/merge dock");
+        wait_jobs(&mut a);
+        assert_eq!(a.scene.objects.len(), 2 * n);
+        a.command("/l nothing-like-it");
+        wait_jobs(&mut a);
+        assert!(matches!(&a.line, Line::Note { text, .. } if text.contains("no scene")));
+        assert_eq!(load_scene("lark-t").unwrap().name, "LARK test");
+    }
+
+    /// the cell of the picture where an object shows (its box's middle seen on the screen)
+    fn cell_of(a: &App, i: usize) -> (usize, usize) {
+        let fr = a.frame.as_ref().unwrap();
+        for y in 0..fr.img.h {
+            for x in 0..fr.img.w {
+                if fr.img.obj[y * fr.img.w + x] == i as i32 && y % 2 == 0 {
+                    return (x + fr.x0, y / 2);
+                }
+            }
+        }
+        panic!("object {i} is not in the picture");
+    }
+    fn click(a: &mut App, (x, y): (usize, usize), shift: bool) {
+        let b = if shift { 4 } else { 0 };
+        a.mouse_ev(b, x, y, false);
+        a.mouse_ev(b, x, y, true);
+        a.draw(100, 32);
+    }
+
+    #[test]
+    fn select_turn_and_take_back() {
+        let mut a = app("bridge");
+        let deck = a.scene.objects.iter().position(|o| o.name == "deck").unwrap();
+        let before = a.scene.objects[deck].mesh.clone();
+        let foot = before.bounds().foot();
+        let c = cell_of(&a, deck);
+        click(&mut a, c, false);
+        assert_eq!(a.sel, vec![deck]);
+        // R, 90 typed, Enter: a quarter turn round y about the foot
+        keys(&mut a, "r90\n");
+        assert!(a.tool.is_none());
+        let m = &a.scene.objects[deck].mesh;
+        for (p, q) in before.positions.iter().zip(&m.positions) {
+            let want = rotate_about(*p, foot, [0.0, 1.0, 0.0], 90.0 * DEG);
+            assert!(len(sub(want, *q)) < 1e-9);
+        }
+        // its size along x and z swapped
+        let (b0, b1) = (before.bounds().size(), m.bounds().size());
+        assert!((b0[0] - b1[2]).abs() < 1e-9 && (b0[2] - b1[0]).abs() < 1e-9);
+        // U: back exactly
+        keys(&mut a, "u");
+        assert_eq!(a.scene.objects[deck].mesh, before);
+        // the arrow keys: 15° a press, Esc takes it back
+        a.key(Key::Char('r'));
+        a.key(Key::Right);
+        a.key(Key::Right);
+        assert!(a.tool.as_ref().unwrap().said.contains("+30°"), "{}", a.tool.as_ref().unwrap().said);
+        a.key(Key::Esc);
+        assert_eq!(a.scene.objects[deck].mesh, before);
+        // , turns 15° at once, each round its own foot; Shift+U is redo
+        keys(&mut a, ",");
+        assert_ne!(a.scene.objects[deck].mesh, before);
+        keys(&mut a, "u");
+        assert_eq!(a.scene.objects[deck].mesh, before);
+        keys(&mut a, "U");
+        assert_ne!(a.scene.objects[deck].mesh, before);
+    }
+
+    #[test]
+    fn turn_axis_and_pivot_keys() {
+        let mut a = app("bridge");
+        let deck = a.scene.objects.iter().position(|o| o.name == "deck").unwrap();
+        let before = a.scene.objects[deck].mesh.clone();
+        let c = cell_of(&a, deck);
+        click(&mut a, c, false);
+        // X, then C: round x about the centre; the centre stays where it was
+        keys(&mut a, "rxc180\n");
+        let (c0, c1) = (before.bounds().center, a.scene.objects[deck].mesh.bounds().center);
+        assert!(len(sub(c0, c1)) < 1e-9);
+        assert_ne!(a.scene.objects[deck].mesh, before);
+        // /rot -90 z own: by command
+        a.command("/rot -90 z own");
+        assert!(matches!(a.line, Line::Note { ref text, .. } if text.contains("-90°") && text.contains("about z")));
+    }
+
+    #[test]
+    fn grab_along_an_axis_and_size() {
+        let mut a = app("bridge");
+        let deck = a.scene.objects.iter().position(|o| o.name == "deck").unwrap();
+        let b0 = a.scene.objects[deck].mesh.bounds();
+        let c = cell_of(&a, deck);
+        click(&mut a, c, false);
+        keys(&mut a, "gy2\n");
+        let b1 = a.scene.objects[deck].mesh.bounds();
+        assert!((b1.min[1] - b0.min[1] - 2.0).abs() < 1e-9 && (b1.min[0] - b0.min[0]).abs() < 1e-9);
+        keys(&mut a, "s2\n");
+        let b2 = a.scene.objects[deck].mesh.bounds();
+        assert!((b2.size()[0] - 2.0 * b1.size()[0]).abs() < 1e-9);
+        assert!((b2.min[1] - b1.min[1]).abs() < 1e-9, "sized from its foot");
+    }
+
+    #[test]
+    fn edit_mode_push_out_and_delete() {
+        let mut a = app("bridge");
+        a.command("/new");
+        a.draw(100, 32);
+        keys(&mut a, "q");
+        let o = a.edit.as_ref().unwrap().obj;
+        assert_eq!(a.scene.objects[o].mesh.faces.len(), 6);
+        // the face in the middle of the picture
+        let (cx, cy) = cell_of(&a, o);
+        let _ = (cx, cy);
+        let fr = a.frame.as_ref().unwrap();
+        let (w, h) = (fr.img.w, fr.img.h);
+        click(&mut a, (w / 2, h / 4), false);
+        assert_eq!(a.edit.as_ref().unwrap().sel.faces.len(), 1);
+        keys(&mut a, "e1\n");
+        assert_eq!(a.scene.objects[o].mesh.faces.len(), 10);
+        let b = a.scene.objects[o].mesh.bounds().size();
+        let mut s = [b[0], b[1], b[2]];
+        s.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        assert!((s[2] - 2.0).abs() < 1e-9, "{s:?}");
+        // all points, then delete: the object goes with its last face
+        keys(&mut a, "1a");
+        a.key(Key::Char('X'));
+        assert!(a.edit.is_none());
+        assert!(a.scene.objects.is_empty());
+        keys(&mut a, "u");
+        assert_eq!(a.scene.objects.len(), 1);
+    }
+
+    #[test]
+    fn keep_in_the_store_and_put_down() {
+        let dir = std::env::temp_dir().join(format!("spi3derr-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        library_fixture();
+        let mut a = App::new(load_scene("bridge").unwrap(), Store::open(Some(dir.clone())));
+        a.draw(100, 32);
+        let deck = a.scene.objects.iter().position(|o| o.name == "deck").unwrap();
+        let c = cell_of(&a, deck);
+        click(&mut a, c, false);
+        keys(&mut a, "k");
+        let id = a.store.items.iter().find(|i| i.name == "deck").unwrap().id.clone();
+        assert!(dir.join(format!("{id}.3draft")).exists());
+        // 7, find "deck", Enter: the brush; M puts a copy standing on what is under the cross
+        keys(&mut a, "7deck\n");
+        assert_eq!(a.brush.as_deref(), Some(id.as_str()));
+        assert!(!a.store_focus);
+        let n = a.scene.objects.len();
+        let ground = a.scene.objects.iter().position(|o| o.name.contains("bank") || o.name.contains("ground")).unwrap_or(0);
+        let at = cell_of(&a, ground);
+        a.mouse_ev(35, at.0, at.1, false);
+        a.draw(100, 32);
+        keys(&mut a, "m");
+        assert_eq!(a.scene.objects.len(), n + 1);
+        assert!(a.scene.objects[n].name.starts_with("deck"));
+        // a new run sees it
+        let s = Store::open(Some(dir.clone()));
+        assert!(s.items.iter().any(|i| i.id == id && i.used >= 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_tab_and_commands() {
+        let mut a = app("globe");
+        keys(&mut a, "\nocean\n");
+        assert!(matches!(a.target, Some(Tgt::Obj(i)) if a.scene.objects[i].name.to_lowercase().contains("ocean")));
+        a.key(Key::Tab);
+        assert!(a.target.is_some());
+        a.key(Key::Esc);
+        assert!(a.target.is_none());
+        a.command("/l stars");
+        assert!(a.scene.sky.is_some());
+        a.draw(100, 32);
+        a.find("sirius");
+        assert!(matches!(a.target, Some(Tgt::Sky(_))));
+        a.command("/help store");
+        assert!(a.help_on && a.help.sections[a.help.at].0 == "store.md");
+        // the history: Up brings back the last line
+        a.help_on = false;
+        a.key(Key::Enter);
+        a.key(Key::Up);
+        assert!(matches!(&a.line, Line::Prompt { text, .. } if text == "/help store" || !text.is_empty()));
+    }
+
+    #[test]
+    fn save_and_load_a_file() {
+        let mut a = app("bridge");
+        let p = std::env::temp_dir().join(format!("spi3derr-save-{}.3draft", std::process::id()));
+        a.command(&format!("/w {}", p.display()));
+        let s = Scene::load(p.to_str().unwrap()).unwrap();
+        assert_eq!(s.objects.len(), a.scene.objects.len());
+        a.command(&format!("/l {}", p.display()));
+        assert_eq!(a.scene.objects.len(), s.objects.len());
+        let _ = std::fs::remove_file(p);
+    }
+}

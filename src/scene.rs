@@ -1,0 +1,350 @@
+// A 3Draft scene file: { format: "3draft-scene", version: 1, name, palette: [materials], objects: [{ name, mesh }] }
+// (spider-paint's .3draft / .scene.json). Prototype instances become meshes; a sky (a starship scene: thousands of
+// instances light years apart) is kept as points seen from its start eye, as spider-term draws it.
+use crate::json::{self, Json};
+use crate::math::*;
+use crate::mesh::{instantiate, Bounds, Mesh};
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Material {
+    pub name: String,
+    pub color: String,
+    pub metal: f64,
+    pub rough: f64,
+    pub alpha: f64,
+    pub emit: f64,
+    pub soft: f64,
+}
+
+impl Material {
+    pub fn new(name: &str, color: &str, metal: f64, rough: f64, alpha: f64, emit: f64) -> Material {
+        Material { name: name.into(), color: color.into(), metal, rough, alpha, emit, soft: 0.0 }
+    }
+    pub fn rgb(&self) -> [u8; 3] {
+        hex_rgb(&self.color)
+    }
+    pub fn from_json(j: &Json) -> Option<Material> {
+        let name = j.get("name").str()?.to_string();
+        Some(Material {
+            name,
+            color: j.get("color").str().unwrap_or("#c8c8c8").to_string(),
+            metal: j.get("metal").f(0.0).clamp(0.0, 1.0),
+            rough: j.get("rough").f(0.7).clamp(0.0, 1.0),
+            alpha: j.get("alpha").f(1.0).clamp(0.0, 1.0),
+            emit: j.get("emit").f(0.0).clamp(0.0, 5.0),
+            soft: j.get("soft").f(0.0).clamp(0.0, 1.0),
+        })
+    }
+    pub fn to_json(&self) -> Json {
+        let mut kv = vec![("name", Json::str_of(&self.name)), ("color", Json::str_of(&self.color)), ("metal", Json::Num(self.metal)), ("rough", Json::Num(self.rough)), ("alpha", Json::Num(self.alpha)), ("emit", Json::Num(self.emit))];
+        if self.soft > 0.0 {
+            kv.push(("soft", Json::Num(self.soft)));
+        }
+        Json::obj_from(kv)
+    }
+}
+
+/// The viewer's starting palette (spider-paint's mcp/materials.js).
+pub fn builtin_materials() -> Vec<Material> {
+    vec![
+        Material::new("plaster", "#e9e4d8", 0.0, 0.9, 1.0, 0.0),
+        Material::new("sand", "#c9b79a", 0.0, 0.95, 1.0, 0.0),
+        Material::new("wood", "#8a5a36", 0.0, 0.8, 1.0, 0.0),
+        Material::new("dark-wood", "#5a3d2b", 0.0, 0.7, 1.0, 0.0),
+        Material::new("concrete", "#8c8c88", 0.0, 1.0, 1.0, 0.0),
+        Material::new("slate", "#4f5358", 0.0, 0.6, 1.0, 0.0),
+        Material::new("grass", "#7d9b4e", 0.0, 1.0, 1.0, 0.0),
+        Material::new("brick", "#b5473a", 0.0, 0.85, 1.0, 0.0),
+        Material::new("steel", "#9aa7b4", 1.0, 0.3, 1.0, 0.0),
+        Material::new("gold", "#d9b04a", 1.0, 0.25, 1.0, 0.0),
+        Material::new("glass", "#a9d3e8", 0.2, 0.05, 0.3, 0.0),
+        Material::new("copper", "#c87533", 1.0, 0.3, 1.0, 0.0),
+        Material::new("ruby-glass", "#c0263a", 0.2, 0.05, 0.45, 0.0),
+        Material::new("lacquer-blue", "#2257b8", 0.15, 0.12, 1.0, 0.0),
+        Material::new("lamp", "#ffd36b", 0.0, 0.5, 1.0, 1.0),
+    ]
+}
+
+pub fn hex_rgb(h: &str) -> [u8; 3] {
+    let h = h.trim().trim_start_matches('#');
+    let full: String = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect() } else { format!("{h:0<6}") };
+    let p = |i: usize| u8::from_str_radix(full.get(i..i + 2).unwrap_or("c8"), 16).unwrap_or(200);
+    [p(0), p(2), p(4)]
+}
+
+#[allow(dead_code)]
+pub fn rgb_hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Object {
+    pub name: String,
+    pub mesh: Mesh,
+    /// other keys of the object in the file (wire, text, frame…), kept on save
+    pub extra: Vec<(String, Json)>,
+    /// O: the pointer sees through it; / shows one alone (not saved)
+    pub ghost: bool,
+}
+
+impl Object {
+    pub fn new(name: &str, mesh: Mesh) -> Object {
+        Object { name: name.into(), mesh, extra: vec![], ghost: false }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SkyPoint {
+    pub name: String,
+    pub kind: String,
+    pub at: V3,
+    pub rgb: [u8; 3],
+    /// brightness 0..1
+    pub b: f32,
+    /// pixel radius of the smudge (the biggest galaxies)
+    pub big: i32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Sky {
+    pub points: Vec<SkyPoint>,
+    pub eye: V3,
+    pub yaw: f64,
+    pub pitch: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Scene {
+    pub name: String,
+    pub palette: Vec<Material>,
+    pub objects: Vec<Object>,
+    pub sky: Option<Sky>,
+    /// where the file came from (save writes back there with /w)
+    pub file: Option<String>,
+    /// the file's `view`: the light on (else only what glows shows), and glow (emitting faces light what is near them)
+    pub light: bool,
+    pub glow: bool,
+}
+
+impl Scene {
+    pub fn empty(name: &str) -> Scene {
+        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None, light: true, glow: false }
+    }
+    pub fn material(&self, name: &str) -> Option<&Material> {
+        self.palette.iter().find(|m| m.name == name)
+    }
+    pub fn palette_map(&self) -> HashMap<String, Material> {
+        self.palette.iter().map(|m| (m.name.clone(), m.clone())).collect()
+    }
+    pub fn bounds(&self) -> Bounds {
+        let mut b: Option<Bounds> = None;
+        for o in &self.objects {
+            if o.mesh.positions.is_empty() {
+                continue;
+            }
+            let ob = o.mesh.bounds();
+            b = Some(match b {
+                None => ob,
+                Some(a) => Bounds::union(&a, &ob),
+            });
+        }
+        b.unwrap_or(Bounds { min: [-1.0; 3], max: [1.0; 3], center: [0.0; 3], radius: 1.7 })
+    }
+    pub fn face_count(&self) -> usize {
+        self.objects.iter().map(|o| o.mesh.faces.len()).sum()
+    }
+    /// a name not used yet: "cube", "cube 2", "cube 3"…
+    pub fn fresh_name(&self, base: &str) -> String {
+        if !self.objects.iter().any(|o| o.name == base) {
+            return base.to_string();
+        }
+        (2..).map(|k| format!("{base} {k}")).find(|n| !self.objects.iter().any(|o| &o.name == n)).unwrap()
+    }
+
+    pub fn from_json(s: &Json, file: &str) -> Result<Scene, String> {
+        if !matches!(s, Json::Obj(_)) {
+            return Err(format!("{file}: not a scene (an object was expected)"));
+        }
+        let mut palette = builtin_materials();
+        for m in s.get("palette").arr().iter().filter_map(Material::from_json) {
+            if let Some(e) = palette.iter_mut().find(|e| e.name == m.name) {
+                *e = m;
+            } else {
+                palette.push(m);
+            }
+        }
+        let name = s.get("name").str().map(String::from).unwrap_or_else(|| short_name(file));
+        let objs = s.get("objects").arr();
+        let meshes = objs.iter().any(|o| !o.get("mesh").is_null());
+        // a star map: a starship scene, or thousands of placed prototypes and no mesh (an interior full of placed props,
+        // like wyoming-open, has meshes too: a scene)
+        let starship = s.get("vehicle").str() == Some("starship") || (!s.get("start").get("eye").is_null() && !meshes) || (!s.get("prototypes").is_null() && objs.len() > 1500 && !meshes);
+        let view = s.get("view");
+        let (light, glow) = (view.get("light").bool().unwrap_or(true), view.get("glow").bool().unwrap_or(false));
+        if starship {
+            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow });
+        }
+        let mut protos: HashMap<String, Mesh> = HashMap::new();
+        for (k, p) in s.get("prototypes").obj() {
+            if let Some(m) = Mesh::from_json(p.get("lods").at(0)) {
+                protos.insert(k.clone(), m);
+            }
+        }
+        let mut objects = vec![];
+        for (n, o) in objs.iter().enumerate() {
+            let mut mesh = Mesh::from_json(o.get("mesh"));
+            if mesh.is_none() {
+                if let (Some(p), Some(at)) = (o.get("proto").str().and_then(|p| protos.get(p)), o.get("at").vec3()) {
+                    let rot = o.get("rot").arr();
+                    let rot = if rot.len() >= 2 { Some([rot[0].f(0.0), rot[1].f(0.0)]) } else { None };
+                    mesh = Some(instantiate(p, at, o.get("scale"), rot, o.get("mats"), o.get("color").str()));
+                }
+            }
+            let Some(mesh) = mesh else { continue };
+            let extra = o.obj().iter().filter(|(k, _)| !matches!(k.as_str(), "name" | "mesh" | "proto" | "at" | "scale" | "rot" | "mats" | "color")).cloned().collect();
+            let name = o.get("name").str().map(String::from).unwrap_or_else(|| format!("object {}", n + 1));
+            objects.push(Object { name, mesh, extra, ghost: false });
+        }
+        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()), light, glow })
+    }
+
+    pub fn load(path: &str) -> Result<Scene, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let j = json::parse(&text).map_err(|e| format!("{}: {e}", short_name(path)))?;
+        Scene::from_json(&j, path)
+    }
+
+    /// The scene file: only the materials its faces use (with their numbers), as spider-paint saves it.
+    pub fn to_json(&self) -> Json {
+        let mut used: Vec<&str> = vec![];
+        for o in &self.objects {
+            for f in &o.mesh.faces {
+                if let Some(m) = f.mat.as_deref() {
+                    if !used.contains(&m) {
+                        used.push(m);
+                    }
+                }
+            }
+        }
+        let palette = Json::Arr(self.palette.iter().filter(|m| used.contains(&m.name.as_str())).map(|m| m.to_json()).collect());
+        let objects = Json::Arr(
+            self.objects
+                .iter()
+                .map(|o| {
+                    let mut kv = vec![("name".to_string(), Json::str_of(&o.name)), ("mesh".to_string(), o.mesh.to_json())];
+                    kv.extend(o.extra.iter().cloned());
+                    Json::Obj(kv)
+                })
+                .collect(),
+        );
+        Json::obj_from(vec![("format", Json::str_of("3draft-scene")), ("version", Json::Num(1.0)), ("name", Json::str_of(&self.name)), ("palette", palette), ("objects", objects)])
+    }
+
+    pub fn save(&self, path: &str) -> Result<usize, String> {
+        if self.sky.is_some() {
+            return Err("a sky scene is read only here".into());
+        }
+        let text = json::stringify(&self.to_json(), true);
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::write(path, &text).map_err(|e| format!("{path}: {e}"))?;
+        Ok(text.len())
+    }
+}
+
+pub fn short_name(path: &str) -> String {
+    let f = path.rsplit('/').next().unwrap_or(path);
+    f.trim_end_matches(".json").trim_end_matches(".scene").trim_end_matches(".3draft").to_string()
+}
+
+/// A starship scene's objects as points from its start eye; brightness: how big they look, spread per kind (5%…95%).
+fn load_sky(s: &Json, palette: &[Material]) -> Sky {
+    let start = s.get("start");
+    let eye = start.get("eye").vec3().unwrap_or([0.0; 3]);
+    let mut pts: Vec<(SkyPoint, f64, bool)> = vec![];
+    for o in s.get("objects").arr() {
+        let Some(at) = o.get("at").vec3() else { continue };
+        let d = len(sub(at, eye)).max(1e-12);
+        let core = o.get("mats").get("core").str();
+        let hex = o.get("glowColor").str().or_else(|| core.and_then(|c| palette.iter().find(|m| m.name == c)).map(|m| m.color.as_str())).or_else(|| o.get("color").str()).unwrap_or("#c8c8c8");
+        let size = o.get("glow").num().or_else(|| o.get("scale").num()).unwrap_or(1.0);
+        let kind = o.get("category").str().or_else(|| o.get("proto").str()).unwrap_or("").to_string();
+        let galaxy = o.get("proto").str() == Some("ghost") || match o.get("galaxy") { Json::Null => false, Json::Bool(b) => *b, _ => true };
+        pts.push((SkyPoint { name: o.get("name").str().unwrap_or("").into(), kind, at, rgb: hex_rgb(hex), b: 0.0, big: 0 }, (size / d).max(1e-300).log10(), galaxy));
+    }
+    let kinds: Vec<String> = {
+        let mut k: Vec<String> = pts.iter().map(|p| p.0.kind.clone()).collect();
+        k.sort();
+        k.dedup();
+        k
+    };
+    for kind in kinds {
+        let mut l: Vec<f64> = pts.iter().filter(|p| p.0.kind == kind).map(|p| p.1).collect();
+        l.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let lo = l[(l.len() as f64 * 0.05) as usize];
+        let hi = l[((l.len() - 1) as f64 * 0.95) as usize];
+        for p in pts.iter_mut().filter(|p| p.0.kind == kind) {
+            p.0.b = (0.3 + 0.7 * (p.1 - lo) / (hi - lo).max(1e-9)).clamp(0.28, 1.0) as f32;
+            p.0.big = i32::from(p.2 && p.0.b > 0.85);
+        }
+    }
+    let mut points: Vec<SkyPoint> = vec![];
+    // the dust cloud (the Milky Way's band): faint points under everything
+    let c = s.get("cloud");
+    let unit = c.get("unit").f(1.0);
+    let cp = c.get("p").arr();
+    for k in (0..cp.len().saturating_sub(2)).step_by(3) {
+        points.push(SkyPoint { name: String::new(), kind: "cloud".into(), at: [cp[k].f(0.0) * unit, cp[k + 1].f(0.0) * unit, cp[k + 2].f(0.0) * unit], rgb: [150, 160, 200], b: 0.22, big: 0 });
+    }
+    points.extend(pts.into_iter().map(|p| p.0));
+    // spider's start yaw / pitch are a lookFrom's (pitch > 0 looks down); here pitch > 0 looks up
+    Sky { points, eye, yaw: start.get("yaw").f(0.0) * DEG, pitch: -start.get("pitch").f(0.0) * DEG }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/models/");
+    const LIB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/library/");
+    #[test]
+    fn loads_the_models() {
+        for f in ["bridge", "human", "betterman", "tr74", "ex27", "station-screen", "mechanics", "service-droid", "command-bridge"] {
+            let s = Scene::load(&format!("{LIB}{f}.scene.json")).unwrap();
+            assert!(!s.objects.is_empty(), "{f}");
+            assert!(s.sky.is_none());
+        }
+        let g = Scene::load(&format!("{DIR}globe.scene.json")).unwrap();
+        assert_eq!(g.objects.len(), 8);
+        let sky = Scene::load(&format!("{DIR}stars.scene.json")).unwrap();
+        let sky = sky.sky.unwrap();
+        assert!(sky.points.iter().any(|p| p.name == "Rigil Kentaurus"));
+    }
+    #[test]
+    fn many_placed_props_with_meshes_are_a_scene_not_a_star_map() {
+        let cube = r##"{"positions":[[0,0,0],[1,0,0],[1,1,0],[0,1,0]],"faces":[{"v":[0,1,2,3],"color":"#ffffff"}]}"##;
+        let props: Vec<String> = (0..1600).map(|i| format!(r#"{{"name":"p{i}","proto":"box","at":[{i},0,0],"scale":1}}"#)).collect();
+        let text = format!(r#"{{"format":"3draft-scene","version":2,"view":{{"light":false,"glow":true}},"prototypes":{{"box":{{"lods":[{cube}]}}}},"objects":[{{"name":"hall","mesh":{cube}}},{}]}}"#, props.join(","));
+        let s = Scene::from_json(&json::parse(&text).unwrap(), "t.3draft").unwrap();
+        assert!(s.sky.is_none());
+        assert_eq!(s.objects.len(), 1601);
+        assert!(!s.light && s.glow, "the file's view: light off, glow on");
+    }
+    #[test]
+    fn save_and_load_again() {
+        let s = Scene::load(&format!("{LIB}bridge.scene.json")).unwrap();
+        let p = std::env::temp_dir().join(format!("spi3derr-test-{}.3draft", std::process::id()));
+        s.save(p.to_str().unwrap()).unwrap();
+        let t = Scene::load(p.to_str().unwrap()).unwrap();
+        assert_eq!(t.objects.len(), s.objects.len());
+        assert_eq!(t.objects[3].mesh, s.objects[3].mesh);
+        let _ = std::fs::remove_file(p);
+    }
+    #[test]
+    fn colours() {
+        assert_eq!(hex_rgb("#fff"), [255, 255, 255]);
+        assert_eq!(hex_rgb("8a5a36"), [0x8a, 0x5a, 0x36]);
+        assert_eq!(rgb_hex([1, 2, 255]), "#0102ff");
+    }
+}
