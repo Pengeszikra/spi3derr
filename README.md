@@ -6,7 +6,7 @@ scenes, in the terminal, with **no dependencies** (only Rust's standard library)
 Deno version, and won the **Black Hole Benchmark** as `spid3err--opus`.
 
 ```sh
-cargo install --git https://github.com/Pengeszikra/spi3derr   # crates.io still has the name-only release
+cargo install spi3derr
 spi3derr                       # the globe
 spi3derr UP-Explorer-deployed  # any scene of the model library, or a .3draft file
 ```
