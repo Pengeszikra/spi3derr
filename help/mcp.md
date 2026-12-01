@@ -25,7 +25,14 @@ The terminal program itself cannot be the server: its stdin and stdout are your 
 
 Then Copilot Chat → **Agent**, the tools icon shows spi3derr's tools.
 
-**Copilot CLI:** `/mcp add`, name `spi3derr`, type local (stdio), command `spi3derr --mcp`.
+**Copilot CLI:** from the shell (it goes into `~/.copilot/mcp-config.json`):
+
+```sh
+copilot mcp add spi3derr -- spi3derr --mcp
+copilot mcp get spi3derr        # its state and tools
+```
+
+or `/mcp add` inside copilot.
 
 **Claude Code / Codex:**
 
