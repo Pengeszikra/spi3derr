@@ -355,7 +355,7 @@ fn state(a: &App) -> Json {
 pub fn picture(a: &App, w: usize, h: usize) -> Vec<u8> {
     let ss = 2;
     let near = if a.car.is_some() { 0.05 } else { (a.unit * 0.005).max(1e-5) };
-    let cam = Camera::new(a.cam.eye, a.cam.yaw, a.cam.pitch, a.cam.fov, w * ss, h * ss, near);
+    let cam = Camera::new(a.cam.eye, a.cam.yaw, a.cam.pitch, a.lens(w as f64, h as f64), w * ss, h * ss, near);
     let mut big = Image::new(w * ss, h * ss, a.backdrop());
     if let Some(sky) = &a.scene.sky {
         render::draw_sky(&sky.points, &cam, &mut big, ss);

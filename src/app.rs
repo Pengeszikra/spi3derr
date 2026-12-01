@@ -282,6 +282,9 @@ pub struct App {
     pub over_k: usize,
     pub over_frame: Option<Frame>,
     pub over_buf: Option<Image>,
+    /// Spider Paint's lens (a desktop window): the field of view across the picture's longer side (35° at the start), and
+    /// the start view framed as Spider Paint frames it; off: spi3derr's own (across the shorter side, 60°)
+    pub sp_lens: bool,
     jobs: Vec<Receiver<Job>>,
 }
 
@@ -360,9 +363,13 @@ impl App {
             over_k: 1,
             over_frame: None,
             over_buf: None,
+            sp_lens: false,
             jobs: vec![],
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
+        if let Some(e) = a.scene.edges {
+            a.outline = e;
+        }
         a.fit();
         if a.scene.story.is_some() {
             // (a story from the command line: the player starts as with /l)
@@ -387,10 +394,52 @@ impl App {
         }
         let b = self.scene.bounds();
         let r = b.radius.max(0.05);
-        let (yaw, pitch) = (34.0 * DEG, -26.0 * DEG);
-        let dist = r / (self.cam.fov / 2.0).tan() * 0.85;
-        self.cam = Cam { eye: sub(b.center, mul(forward(yaw, pitch), dist)), yaw, pitch, fov: 60.0 * DEG };
         self.unit = r * 0.05;
+        // Spider Paint: the eye r × 1.25 / sin(17.5°) away (engine makeCamera), backed off by the picture's long side / short
+        // side (the drawing covers the stage), its 35° lens across the longer side; the file's own camera when it has one
+        let cover = self.picture_aspect().max(1.0 / self.picture_aspect());
+        let lens = 35.0 * DEG;
+        // (spi3derr's own lens shows as much across the short side: the same framing at the distance that gives it)
+        let own = |d: f64| d * (lens / 2.0).tan() / (30.0 * DEG).tan();
+        let frame = |r: f64| r * 1.25 / (lens / 2.0).sin();
+        let (center, sp_dist, dir_eye) = match self.scene.cam {
+            Some(c) => (c.center, c.dist.unwrap_or_else(|| frame(c.radius)), c.eye(1.0)),
+            // (spider-paint's start: from the upper right front)
+            None => {
+                let c = crate::scene::SceneCam { center: b.center, dist: None, radius: r, yaw: crate::scene::SceneCam::START.0, pitch: crate::scene::SceneCam::START.1 };
+                (b.center, frame(r), c.eye(1.0))
+            }
+        };
+        let dir = norm(sub(dir_eye, center));
+        let (dist, fov) = if self.sp_lens {
+            (sp_dist * cover, lens)
+        } else if self.scene.cam.is_some() {
+            (own(sp_dist), 60.0 * DEG)
+        } else {
+            (r / (30.0 * DEG).tan() * 0.85, 60.0 * DEG)
+        };
+        self.cam = Cam { eye: add(center, mul(dir, dist)), yaw: 0.0, pitch: 0.0, fov };
+        self.cam.look_at(center);
+    }
+
+    /// The picture's width / height (in square pixels), as the last frame was drawn (1.6 before the first).
+    pub fn picture_aspect(&self) -> f64 {
+        let (c, r) = self.size;
+        if c < 10 || r < 3 {
+            return 1.6;
+        }
+        let sw = self.store_width(c);
+        let ph = if self.zen { r - 1 } else { r - 2 };
+        (c - sw) as f64 / (ph.max(1) * 2) as f64
+    }
+
+    /// The field of view across the picture's shorter side (`w` × `h`), whichever way the lens is counted.
+    pub fn lens(&self, w: f64, h: f64) -> f64 {
+        if self.sp_lens {
+            2.0 * ((self.cam.fov / 2.0).tan() * w.min(h) / w.max(h).max(1e-9)).atan()
+        } else {
+            self.cam.fov
+        }
     }
 
     pub fn tgt_pos(&self, t: Tgt) -> Option<V3> {
@@ -2170,6 +2219,9 @@ impl App {
         self.player = s.story.clone().map(|story| Player { story, t: 0.0, playing: true, speed: 1.0, cam: true, last_cam: None, shown: None });
         let info = if let Some(sky) = &s.sky { format!("{}: {} sky objects (seen from its start)", s.name, sky.points.iter().filter(|p| !p.name.is_empty()).count()) } else { format!("{}: {} objects, {} faces", s.name, s.objects.len(), s.face_count()) };
         self.scene = s;
+        if let Some(e) = self.scene.edges {
+            self.outline = e;
+        }
         self.edit = None;
         self.tool = None;
         self.sel.clear();

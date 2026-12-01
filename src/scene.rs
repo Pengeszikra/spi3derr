@@ -131,13 +131,38 @@ pub struct Scene {
     /// scene units; 0: none), as spider-paint keeps them
     pub background: Option<[u8; 3]>,
     pub fog: f64,
+    /// spider-paint's `view.edges` (its EDGES switch: the outline) and `view.cam` (the camera it was saved with: an orbit of
+    /// `dist` round `center`, `yaw` / `pitch` as spider-paint counts them), when the file has them
+    pub edges: Option<bool>,
+    pub cam: Option<SceneCam>,
     /// a story (a Spider Build file): the scene is its moment; the player is in app.rs
     pub story: Option<std::sync::Arc<crate::story::Story>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneCam {
+    pub center: V3,
+    /// the eye's distance (none: spider-paint's framing of `radius`, r × 1.25 / sin 17.5°)
+    pub dist: Option<f64>,
+    pub radius: f64,
+    pub yaw: f64,
+    pub pitch: f64,
+}
+
+impl SceneCam {
+    /// spider-paint's start angles (index.html START)
+    pub const START: (f64, f64) = (-0.6, 0.45);
+    /// The eye: spider-paint's orbit (engine camera.js orbit: the eye lies along [-sin yaw cos pitch, sin pitch, cos yaw cos pitch]).
+    pub fn eye(&self, dist: f64) -> V3 {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        add(self.center, mul([-sy * cp, sp, cy * cp], dist))
+    }
+}
+
 impl Scene {
     pub fn empty(name: &str) -> Scene {
-        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None, light: true, glow: false, background: None, fog: 0.0, story: None }
+        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None, light: true, glow: false, background: None, fog: 0.0, edges: None, cam: None, story: None }
     }
     pub fn material(&self, name: &str) -> Option<&Material> {
         self.palette.iter().find(|m| m.name == name)
@@ -200,8 +225,21 @@ impl Scene {
         let (light, glow) = (view.get("light").bool().unwrap_or(true), view.get("glow").bool().unwrap_or(false));
         let background = view.get("background").str().filter(|h| h.len() == 7 && h.starts_with('#') && h[1..].chars().all(|c| c.is_ascii_hexdigit())).map(hex_rgb);
         let fog = view.get("fog").num().filter(|f| f.is_finite() && *f > 0.0).unwrap_or(0.0);
+        let edges = view.get("edges").bool();
+        let c = view.get("cam");
+        // (as spider-paint's jumpTo: a centre and a radius are needed, the distance and the angles may be missing)
+        let cam = match (c.get("center").arr(), c.get("radius").num()) {
+            (p, Some(radius)) if p.len() == 3 && radius.is_finite() && radius > 0.0 => Some(SceneCam {
+                center: [p[0].f(0.0), p[1].f(0.0), p[2].f(0.0)],
+                dist: c.get("dist").num().filter(|d| d.is_finite() && *d > 0.0),
+                radius,
+                yaw: c.get("yaw").num().unwrap_or(SceneCam::START.0),
+                pitch: c.get("pitch").num().unwrap_or(SceneCam::START.1),
+            }),
+            _ => None,
+        };
         if starship {
-            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow, background, fog, story: None });
+            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow, background, fog, edges, cam, story: None });
         }
         let mut protos: HashMap<String, Mesh> = HashMap::new();
         for (k, p) in s.get("prototypes").obj() {
@@ -224,7 +262,7 @@ impl Scene {
             let name = o.get("name").str().map(String::from).unwrap_or_else(|| format!("object {}", n + 1));
             objects.push(Object { name, mesh, extra, ghost: false, emit_k: 1.0 });
         }
-        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()), light, glow, background, fog, story: None })
+        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()), light, glow, background, fog, edges, cam, story: None })
     }
 
     pub fn load(path: &str) -> Result<Scene, String> {
@@ -262,6 +300,16 @@ impl Scene {
         }
         if self.fog > 0.0 {
             view.push(("fog".to_string(), Json::Num(self.fog)));
+        }
+        if let Some(e) = self.edges {
+            view.push(("edges".to_string(), Json::Bool(e)));
+        }
+        if let Some(c) = self.cam {
+            let mut kv = vec![("center", Json::nums(&c.center)), ("radius", Json::Num(c.radius)), ("yaw", Json::Num(c.yaw)), ("pitch", Json::Num(c.pitch))];
+            if let Some(d) = c.dist {
+                kv.push(("dist", Json::Num(d)));
+            }
+            view.push(("cam".to_string(), Json::obj_from(kv)));
         }
         Json::obj_from(vec![("format", Json::str_of("3draft-scene")), ("version", Json::Num(1.0)), ("name", Json::str_of(&self.name)), ("view", Json::Obj(view)), ("palette", palette), ("objects", objects)])
     }

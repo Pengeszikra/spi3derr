@@ -306,7 +306,7 @@ impl App {
         let ss = if self.fast || self.gpu { 1 } else { SS };
         // (in the car the eye is 1.3 m above the road: the near plane must not cut the bonnet's view of the kerb)
         let near = if self.car.is_some() { 0.05 } else { (self.unit * 0.005).max(1e-5) };
-        let cam = Camera::new(self.cam.eye, self.cam.yaw, self.cam.pitch, self.cam.fov, w * ss, h * ss, near);
+        let cam = Camera::new(self.cam.eye, self.cam.yaw, self.cam.pitch, self.lens(w as f64, h as f64), w * ss, h * ss, near);
         let mut big = Image::new(w * ss, h * ss, self.backdrop());
         if let Some(sky) = &self.scene.sky {
             render::draw_sky(&sky.points, &cam, &mut big, ss);
