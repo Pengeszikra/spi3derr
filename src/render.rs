@@ -102,6 +102,10 @@ pub struct Look {
     pub unlit: bool,
     /// emitting faces light what is near them (C)
     pub glow: bool,
+    /// distance fog: the distance (scene units) where far things have all but faded into `fog_rgb` (0: none); objects wholly
+    /// beyond 1.2 × it are not drawn
+    pub fog: f64,
+    pub fog_rgb: [u8; 3],
 }
 
 /// One glow light: the emitting faces of a cell of a 6 × 6 × 6 grid merged at their weighted centre (3Draft's sceneLights).
@@ -306,7 +310,7 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
                 all_hi[k] = all_hi[k].max(bc[k] + br);
             }
         }
-        if !sphere_visible(cam, fw, fh, bc, br) {
+        if !sphere_visible(cam, fw, fh, bc, br) || (look.fog > 0.0 && len(sub(bc, cam.eye)) - br > look.fog * 1.2) {
             normals.push(ns);
             continue;
         }
@@ -477,6 +481,24 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
     if look.outline {
         let radius = if all_lo[0].is_finite() { len(sub(all_hi, all_lo)) / 2.0 } else { 1.7 };
         outline(img, &normals, radius, w, h);
+    }
+    if look.fog > 0.0 {
+        fog_pass(img, look.fog, look.fog_rgb);
+    }
+}
+
+/// Distance fog over what was drawn (3Draft's fog): the farther a pixel's surface, the more of the fog's colour, clear near
+/// and all but fog at `dist` (squared exponential, on the view depth).
+pub fn fog_pass(img: &mut Image, dist: f64, rgb: [u8; 3]) {
+    let k2 = (2.0 / dist) as f32;
+    for k in 0..img.rgb.len() {
+        if img.obj[k] < 0 || !img.depth[k].is_finite() {
+            continue;
+        }
+        let d = img.depth[k] * k2;
+        let f = 1.0 - (-d * d).exp();
+        let c = img.rgb[k];
+        img.rgb[k] = [0, 1, 2].map(|i| (c[i] as f32 + (rgb[i] as f32 - c[i] as f32) * f).round() as u8);
     }
 }
 
@@ -947,6 +969,18 @@ mod tests {
         assert_eq!(img.at(20, 38).0, 0);
         assert_eq!(img.at(20, 2).0, -1);
     }
+    #[test]
+    fn fog_fades_far_surfaces_into_its_colour() {
+        let mut img = Image::new(3, 1, GROUND);
+        img.obj = vec![0, 0, -1];
+        img.depth = vec![1.0, 1000.0, f32::INFINITY];
+        img.rgb = vec![[200, 0, 0], [200, 0, 0], GROUND];
+        fog_pass(&mut img, 100.0, [100, 150, 200]);
+        assert!(img.rgb[0][0] > 195, "near stays: {:?}", img.rgb[0]);
+        assert_eq!(img.rgb[1], [100, 150, 200], "far is fog");
+        assert_eq!(img.rgb[2], GROUND, "nothing drawn there: untouched");
+    }
+
     #[test]
     fn sphere_visible_skips_what_is_behind_aside_or_tiny() {
         let cam = Camera::new([0.0, 0.0, 10.0], 0.0, 0.0, 60.0 * DEG, 200, 100, 0.05);

@@ -2,6 +2,7 @@
 // tools outside the edit mode (G move, R turn, S size, M put down, Ctrl+D copy, Shift+X delete, B select…), the edit
 // mode (Q), the store (7), the palette (P), the help (?), and the Enter box (find a target, or a /command).
 // The drawing is in view.rs.
+use crate::car::{self, Car, Pedal};
 use crate::edit::{self, Mode, Sel, Xf};
 use crate::help::{self, Help};
 use crate::library::{self, Entry};
@@ -267,6 +268,8 @@ pub struct App {
     /// the model library's catalogue, once it came, and where from (online, offline, local)
     pub library: Option<Vec<Entry>>,
     pub library_state: String,
+    /// /drive-car: the arrows drive a car on the ground (the camera sits in it)
+    pub car: Option<Car>,
     jobs: Vec<Receiver<Job>>,
 }
 
@@ -337,6 +340,7 @@ impl App {
             fast: false,
             library: None,
             library_state: String::new(),
+            car: None,
             jobs: vec![],
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
@@ -402,6 +406,24 @@ impl App {
 
     /// Time passes: the camera flies with its speed (round the target when there is one).
     pub fn tick(&mut self, dt: f64) -> bool {
+        if let Some(c) = self.car.as_mut() {
+            let was = c.moving();
+            c.step(dt);
+            self.cam.eye = c.eye();
+            self.cam.yaw = c.heading;
+            self.cam.pitch = car::PITCH;
+            let kmh = c.kmh().round();
+            let gauge = format!("🚗 {kmh:.0} km/h{}", if c.throttle < 0.0 && c.v <= 0.05 { " · reverse" } else { "" });
+            let show = match &self.line {
+                Line::Idle => kmh != 0.0,
+                Line::Note { text, .. } => text.starts_with('🚗') && *text != gauge,
+                _ => false,
+            };
+            if show {
+                self.note(gauge);
+            }
+            return was || self.story_tick(dt);
+        }
         let story = self.story_tick(dt);
         let moving = self.vel.iter().any(|v| *v != 0.0);
         if story && !moving && self.target.is_none() {
@@ -1746,6 +1768,36 @@ impl App {
         }
     }
 
+    /// While driving the arrows, WASD and Space are the car's, Esc gets out; what flies the camera does nothing.
+    fn car_key(&mut self, k: Key) -> bool {
+        let pedal = match k {
+            Key::Up | Key::Char('w' | 'W') => Pedal::Gas,
+            Key::Down | Key::Char('s' | 'S') => Pedal::Back,
+            Key::Left | Key::Char('a' | 'A') => Pedal::Left,
+            Key::Right | Key::Char('d' | 'D') => Pedal::Right,
+            Key::Char(' ') => Pedal::Hand,
+            Key::Esc => {
+                self.leave_car();
+                return true;
+            }
+            Key::Char(c) if STEP_KEYS.contains(c) || "RF".contains(c) => return true,
+            Key::ShiftLeft | Key::ShiftRight | Key::ShiftUp | Key::ShiftDown => return true,
+            _ => return false,
+        };
+        if let Some(c) = self.car.as_mut() {
+            c.press(pedal);
+        }
+        true
+    }
+
+    fn leave_car(&mut self) {
+        if self.car.take().is_some() {
+            self.note("out of the car: free flight");
+        } else {
+            self.note("not driving: /drive-car");
+        }
+    }
+
     pub fn command(&mut self, t: &str) {
         let mut parts = t.split_whitespace();
         let cmd = parts.next().unwrap_or("").trim_start_matches('/');
@@ -1983,6 +2035,54 @@ impl App {
                 self.dirty = true;
             }
             "q" | "quit" | "exit" => self.quit = true,
+            "drive-car" | "drive" => {
+                if self.car.is_some() || arg.trim() == "off" {
+                    return self.leave_car();
+                }
+                if self.edit.is_some() {
+                    return self.note("Q leaves the edit mode first");
+                }
+                let c = Car::new(&self.scene, self.cam.eye, self.cam.yaw);
+                if !c.has_ground() {
+                    return self.note("no ground to drive on in this scene");
+                }
+                self.vel = [0.0; 3];
+                self.target = None;
+                self.cam.eye = c.eye();
+                self.cam.pitch = car::PITCH;
+                self.car = Some(c);
+                self.note("🚗 ↑ W gas · ↓ S brake, reverse · ← → A D steer · Space handbrake · Esc gets out (1 unit = 1 m)");
+            }
+            "fog" => {
+                let t = arg.trim().to_lowercase();
+                if t.is_empty() {
+                    return self.note(if self.scene.fog > 0.0 { format!("fog at {} m · /fog 800 · /fog 2k · /fog off", self.scene.fog) } else { "fog off · /fog 800 · /fog 2k · /fog off".into() });
+                }
+                match parse_fog(&t) {
+                    Some(d) => {
+                        self.scene.fog = d;
+                        self.note(if d > 0.0 { format!("fog: the world fades out by {d} m") } else { "fog off".into() });
+                    }
+                    None => self.note("/fog with a distance: 800, 2k, 8.5k, or off"),
+                }
+            }
+            "bgcolor" | "bg" => {
+                let t = arg.trim().to_lowercase();
+                if t.is_empty() {
+                    let now = self.scene.background.map(|c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])).unwrap_or("theme".into());
+                    return self.note(format!("background {now} · /bg #rrggbb · #abc · sky · dusk · night · paper · theme"));
+                }
+                match parse_bg(&t) {
+                    Some(c) => {
+                        self.scene.background = c;
+                        self.note(match c {
+                            Some(c) => format!("background #{:02x}{:02x}{:02x}{}", c[0], c[1], c[2], if self.scene.light { "" } else { " (black while the light is off)" }),
+                            None => "background: the theme's".into(),
+                        });
+                    }
+                    None => self.note("/bg #rrggbb, #abc, sky, dusk, night, paper or theme"),
+                }
+            }
             _ => self.note(format!("no command /{cmd} (/help commands)")),
         }
     }
@@ -2184,6 +2284,9 @@ impl App {
                 }
                 _ => {}
             }
+            return;
+        }
+        if self.car.is_some() && self.car_key(k) {
             return;
         }
         if self.picker.is_some() {
@@ -2942,4 +3045,91 @@ mod tests {
         assert_eq!(a.scene.objects.len(), s.objects.len());
         let _ = std::fs::remove_file(p);
     }
+
+    #[test]
+    fn fog_and_background_commands_parse_like_spider_paint() {
+        assert_eq!(parse_fog("2k"), Some(2000.0));
+        assert_eq!(parse_fog("8.5k"), Some(8500.0));
+        assert_eq!(parse_fog("800"), Some(800.0));
+        assert_eq!(parse_fog("off"), Some(0.0));
+        assert_eq!(parse_fog("far"), None);
+        assert_eq!(parse_bg("#abc"), Some(Some([0xaa, 0xbb, 0xcc])));
+        assert_eq!(parse_bg("night"), Some(Some([0x0b, 0x14, 0x30])));
+        assert_eq!(parse_bg("theme"), Some(None));
+        assert_eq!(parse_bg("#12345"), None);
+        let mut a = app("bridge");
+        a.command("/bg #ff0000");
+        a.command("/fog 2k");
+        assert_eq!((a.scene.background, a.scene.fog), (Some([255, 0, 0]), 2000.0));
+        // the empty sky shows the background; with the light off it is black
+        a.cam.pitch = 80.0 * DEG;
+        a.draw(100, 32);
+        assert_eq!(a.frame.as_ref().unwrap().img.rgb[0], [255, 0, 0]);
+        a.scene.light = false;
+        a.draw(100, 32);
+        assert_eq!(a.frame.as_ref().unwrap().img.rgb[0], [0, 0, 0]);
+        // and both are saved in the scene's view
+        let back = Scene::from_json(&crate::json::parse(&crate::json::stringify(&a.scene.to_json(), false)).unwrap(), "x").unwrap();
+        assert_eq!((back.background, back.fog), (Some([255, 0, 0]), 2000.0));
+    }
+
+    #[test]
+    fn drive_car_takes_the_arrows_and_esc_gets_out() {
+        let mut a = app("bridge");
+        a.command("/drive-car");
+        assert!(a.car.is_some(), "{:?}", a.line);
+        let (y0, e0) = (a.cam.yaw, a.cam.eye);
+        for _ in 0..90 {
+            a.key(Key::Up);
+            a.tick(1.0 / 30.0);
+        }
+        let moved = len(sub(a.cam.eye, e0));
+        assert!(moved > 3.0, "{moved}");
+        assert!(a.car.as_ref().unwrap().kmh() > 20.0);
+        assert_eq!(a.cam.yaw, y0);
+        for _ in 0..20 {
+            a.key(Key::Right);
+            a.tick(1.0 / 30.0);
+        }
+        assert!(a.cam.yaw > y0);
+        a.draw(100, 32);
+        a.key(Key::Esc);
+        assert!(a.car.is_none());
+    }
+}
+
+/// '800', '2k', '8.5k', '3 km', 'off' / '0' → metres (0: no fog), as spider-paint's /fog.
+pub fn parse_fog(t: &str) -> Option<f64> {
+    let t = t.trim().to_lowercase();
+    if matches!(t.as_str(), "off" | "none" | "0") {
+        return Some(0.0);
+    }
+    let (num, k) = if let Some(n) = t.strip_suffix("km") { (n, 1000.0) } else if let Some(n) = t.strip_suffix('k') { (n, 1000.0) } else { (t.strip_suffix('m').unwrap_or(&t), 1.0) };
+    let v: f64 = num.trim().parse().ok()?;
+    (v.is_finite() && v >= 0.0).then(|| (v * k).round())
+}
+
+/// '#aabbcc', 'aabbcc', '#abc', or spider-paint's names; Some(None): the theme's own.
+pub fn parse_bg(t: &str) -> Option<Option<[u8; 3]>> {
+    let t = t.trim().to_lowercase();
+    let hex = match t.as_str() {
+        "theme" | "off" | "none" => return Some(None),
+        "sky" => "bfe3fb".to_string(),
+        "dusk" => "e8a27a".to_string(),
+        "night" => "0b1430".to_string(),
+        "paper" => "f3f1ea".to_string(),
+        _ => {
+            let h = t.trim_start_matches('#');
+            match h.len() {
+                6 => h.to_string(),
+                3 => h.chars().flat_map(|c| [c, c]).collect(),
+                _ => return None,
+            }
+        }
+    };
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let b = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some(Some([b(0)?, b(2)?, b(4)?]))
 }

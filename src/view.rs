@@ -262,7 +262,7 @@ impl App {
 
     pub fn look(&self) -> Look {
         let n = self.scene.objects.len();
-        let mut look = Look { outline: self.outline, unlit: !self.scene.light, glow: self.scene.glow, ..Default::default() };
+        let mut look = Look { outline: self.outline, unlit: !self.scene.light, glow: self.scene.glow, fog: self.scene.fog, fog_rgb: self.backdrop(), ..Default::default() };
         if let Some(e) = &self.edit {
             look.active = Some(e.obj);
             if e.mode == Mode::Faces {
@@ -278,6 +278,11 @@ impl App {
         look
     }
 
+    /// Behind the scene: the background colour (black while the light is off, as in spider-paint), else the theme's ground.
+    pub fn backdrop(&self) -> [u8; 3] {
+        if !self.scene.light { [0, 0, 0] } else { self.scene.background.unwrap_or(GROUND) }
+    }
+
     fn picture(&mut self, g: &mut Grid, x0: usize, pw: usize, ph: usize) {
         let (w, h) = (pw, ph * 2);
         if w == 0 || h == 0 {
@@ -285,9 +290,10 @@ impl App {
         }
         // while the camera moves the picture is drawn once a pixel (twice as many frames); still, twice as fine and averaged
         let ss = if self.fast { 1 } else { SS };
-        let near = (self.unit * 0.005).max(1e-5);
+        // (in the car the eye is 1.3 m above the road: the near plane must not cut the bonnet's view of the kerb)
+        let near = if self.car.is_some() { 0.05 } else { (self.unit * 0.005).max(1e-5) };
         let cam = Camera::new(self.cam.eye, self.cam.yaw, self.cam.pitch, self.cam.fov, w * ss, h * ss, near);
-        let mut big = Image::new(w * ss, h * ss, GROUND);
+        let mut big = Image::new(w * ss, h * ss, self.backdrop());
         if let Some(sky) = &self.scene.sky {
             render::draw_sky(&sky.points, &cam, &mut big, ss);
         }
