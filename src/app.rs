@@ -270,6 +270,9 @@ pub struct App {
     pub library_state: String,
     /// /drive-car: the arrows drive a car on the ground (the camera sits in it)
     pub car: Option<Car>,
+    /// the MCP link: tool calls from `spi3derr --mcp` (None: the port was taken, or --once)
+    pub mcp: Option<Receiver<crate::mcp::Call>>,
+    pub mcp_port: u16,
     jobs: Vec<Receiver<Job>>,
 }
 
@@ -341,6 +344,8 @@ impl App {
             library: None,
             library_state: String::new(),
             car: None,
+            mcp: None,
+            mcp_port: 0,
             jobs: vec![],
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
@@ -1703,6 +1708,11 @@ impl App {
 
     /// What the background jobs brought.
     pub fn poll(&mut self) {
+        let calls: Vec<crate::mcp::Call> = self.mcp.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for (line, back) in calls {
+            let a = crate::mcp::answer(self, &line, true);
+            let _ = back.send(a);
+        }
         let mut done = vec![];
         let mut i = 0;
         while i < self.jobs.len() {
@@ -2035,6 +2045,15 @@ impl App {
                 self.dirty = true;
             }
             "q" | "quit" | "exit" => self.quit = true,
+            "mcp" => {
+                if self.mcp.is_some() {
+                    self.note(format!("MCP: listening at 127.0.0.1:{} · in the AI's MCP settings: command spi3derr, args --mcp (/help mcp)", self.mcp_port))
+                } else if self.mcp_port != 0 {
+                    self.note(format!("MCP: port {} is taken (another spi3derr?): SPI3DERR_MCP_PORT=7374 spi3derr … for this one", self.mcp_port))
+                } else {
+                    self.note("MCP: not listening here")
+                }
+            }
             "drive-car" | "drive" => {
                 if self.car.is_some() || arg.trim() == "off" {
                     return self.leave_car();

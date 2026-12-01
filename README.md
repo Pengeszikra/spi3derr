@@ -42,6 +42,14 @@ keeps models as plain 3Draft files, and shows the library too.
 
 ![The store: a library model as the brush](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/store.png)
 
+**An AI builds with you (MCP).** `spi3derr --mcp` is an MCP server for GitHub Copilot, Claude, Codex…: it steers the
+spi3derr open in your terminal, live (or a scene of its own when none is open). VS Code `.vscode/mcp.json`:
+`{"servers": {"spi3derr": {"type": "stdio", "command": "spi3derr", "args": ["--mcp"]}}}`; Claude Code:
+`claude mcp add spi3derr -- spi3derr --mcp`. Tools: `state`, `command` (any slash command), `add_box`, `add_mesh`,
+`transform`, `recolor`, `remove`, `camera`, `air`, `render` (a PNG), `save`. See `?` → MCP.
+
+**Drive, fog, sky.** `/drive-car` (arrows, Space, Esc), `/fog 2k`, `/bg dusk`.
+
 **Also:** markdown in colour (`spi3derr --md README.md`), one frame to stdout (`--once --cols 120 --rows 40`), star maps
 (`spi3derr stars`).
 

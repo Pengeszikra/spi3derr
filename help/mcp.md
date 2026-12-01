@@ -1,0 +1,65 @@
+# MCP: an AI builds in spi3derr
+
+**spi3derr** carries an MCP server, so an AI (GitHub Copilot, Claude, Codex, Gemini CLI, anything that speaks MCP) can build,
+look and steer the scene. There is nothing to install beside spi3derr.
+
+- `spi3derr --mcp` is the server: it speaks MCP on stdio. Put this command into the AI's MCP settings.
+- The spi3derr open in your terminal listens on **127.0.0.1:7373** (only this computer). The server passes every tool call
+  to it, so what the AI does shows up **live** in front of you. `/mcp` tells whether it listens.
+- When no spi3derr is open, the server works **alone**, on a scene of its own in memory: the AI can still build, render (a
+  PNG picture) and `save`; then `/l file.3draft` opens the result. `spi3derr --mcp bridge` starts it from a scene.
+
+The terminal program itself cannot be the server: its stdin and stdout are your keyboard and the picture.
+
+## Set up
+
+**VS Code + GitHub Copilot** (agent mode): `.vscode/mcp.json` in the project (or *MCP: Add Server…* in the command palette):
+
+```json
+{
+  "servers": {
+    "spi3derr": { "type": "stdio", "command": "spi3derr", "args": ["--mcp"] }
+  }
+}
+```
+
+Then Copilot Chat → **Agent**, the tools icon shows spi3derr's tools.
+
+**Copilot CLI:** `/mcp add`, name `spi3derr`, type local (stdio), command `spi3derr --mcp`.
+
+**Claude Code / Codex:**
+
+```sh
+claude mcp add spi3derr -- spi3derr --mcp
+codex mcp add spi3derr -- spi3derr --mcp
+```
+
+**Claude Desktop** (`claude_desktop_config.json`):
+
+```json
+{ "mcpServers": { "spi3derr": { "command": "spi3derr", "args": ["--mcp"] } } }
+```
+
+If the AI cannot find `spi3derr`, give the full path: `~/.cargo/bin/spi3derr` (`which spi3derr` prints it).
+
+## The tools
+
+| Tool | What it does |
+|---|---|
+| `state` | The scene: objects (name, faces, centre, size), bounds, camera, light, fog, background, materials, the car |
+| `command` | Any slash command as you would type it: `/l bridge`, `/fit`, `/view top`, `/drive-car`, `/fog 2k`, `/bg dusk`, `/w file` |
+| `add_box` | A box in metres, standing on `foot` (default the origin) or around `center`; `color` or a palette `mat` |
+| `add_mesh` | An object from `positions` and `faces` (convex, counter-clockwise seen from outside) |
+| `transform` | `scale` (from the foot), `rotate_y` (degrees), `move`, `foot_to` |
+| `recolor`, `remove` | Colour or material; take it out (**U** undoes it, as anything the AI did) |
+| `camera` | `fit`, `eye`, `yaw` / `pitch`, `fov`, `look_at` a point or an object |
+| `air` | `background`, `fog`, `light`, `glow` |
+| `render` | What the camera sees, as a PNG the AI can look at |
+| `save` | A `.3draft` file in spi3derr's folder |
+
+1 unit = 1 metre, y is up, the ground is y = 0.
+
+## The port
+
+`SPI3DERR_MCP_PORT=7374` gives another port (to both: the open spi3derr and the server's settings, as `env`). A second
+spi3derr finds the port taken and does not listen: `/mcp` says so.

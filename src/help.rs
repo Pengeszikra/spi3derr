@@ -14,6 +14,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("edit.md", include_str!("../help/edit.md")),
     ("store.md", include_str!("../help/store.md")),
     ("commands.md", include_str!("../help/commands.md")),
+    ("mcp.md", include_str!("../help/mcp.md")),
     ("markdown.md", include_str!("../help/markdown.md")),
 ];
 

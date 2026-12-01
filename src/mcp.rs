@@ -1,0 +1,621 @@
+// MCP: an AI (Copilot, Claude, Codex, Gemini CLI…) builds and steers spi3derr's scene.
+//
+//   spi3derr --mcp [scene]     the MCP server on stdio (JSON-RPC, a message a line), for the AI's MCP settings
+//
+// The terminal program listens on 127.0.0.1:7373 (SPI3DERR_MCP_PORT; /mcp tells its state). `spi3derr --mcp` passes every tool
+// call to it, so what the AI does appears in the open terminal at once (live). When no spi3derr is running it works alone, on a
+// scene of its own in memory (headless): the AI can still build, look (render: a PNG) and save, and the file opens with /l.
+// The terminal itself cannot be the MCP server: its stdin / stdout are the keyboard and the picture.
+use crate::app::{load_scene, App, Line};
+use crate::json::{self, Json};
+use crate::math::*;
+use crate::mesh::{Face, Mesh};
+use crate::render::{self, Camera, Image};
+use crate::scene::{rgb_hex, Object};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::Duration;
+
+pub const DEFAULT_PORT: u16 = 7373;
+
+pub fn port() -> u16 {
+    std::env::var("SPI3DERR_MCP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT)
+}
+
+/// A tool call from the bridge and where its answer goes.
+pub type Call = (String, Sender<String>);
+
+/// The terminal program's side: listen on 127.0.0.1:port; each line that comes is a call `{"name", "arguments"}`, answered with
+/// a line `{"content": […], "isError": bool}`. None when the port is taken (another spi3derr has it).
+pub fn listen(port: u16) -> Option<Receiver<Call>> {
+    let l = TcpListener::bind(("127.0.0.1", port)).ok()?;
+    let (tx, rx) = channel::<Call>();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let Ok(r) = s.try_clone() else { return };
+                let mut w = s;
+                for line in BufReader::new(r).lines() {
+                    let Ok(line) = line else { break };
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let (back, answer) = channel();
+                    if tx.send((line, back)).is_err() {
+                        return;
+                    }
+                    let a = answer.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| error_result("spi3derr did not answer"));
+                    if writeln!(w, "{a}").is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Some(rx)
+}
+
+fn error_result(msg: &str) -> String {
+    json::stringify(&Json::obj_from(vec![("content", Json::Arr(vec![text(msg)])), ("isError", Json::Bool(true))]), false)
+}
+
+fn text(s: &str) -> Json {
+    Json::obj_from(vec![("type", Json::str_of("text")), ("text", Json::str_of(s))])
+}
+
+fn image(png: &[u8]) -> Json {
+    Json::obj_from(vec![("type", Json::str_of("image")), ("data", Json::Str(base64(png))), ("mimeType", Json::str_of("image/png"))])
+}
+
+/// Run one call line (in the terminal program, from poll; or headless) and give the answer line.
+pub fn answer(a: &mut App, line: &str, live: bool) -> String {
+    let Ok(req) = json::parse(line) else { return error_result("not JSON") };
+    let name = req.get("name").str().unwrap_or("").to_string();
+    let args = req.get("arguments");
+    // (the person may be typing in the Enter box: a note must not take it away)
+    let before = std::mem::replace(&mut a.line, Line::Idle);
+    let r = call(a, &name, args);
+    let note = match &a.line {
+        Line::Note { text, .. } => Some(text.clone()),
+        _ => None,
+    };
+    if matches!(before, Line::Prompt { .. }) {
+        a.line = before;
+    } else if live && note.is_none() && r.is_ok() {
+        a.note(format!("🕷 MCP: {name}"));
+    }
+    a.dirty = true;
+    let (content, err) = match r {
+        Ok(mut c) => {
+            if let Some(n) = note.filter(|_| name != "state") {
+                c.insert(0, text(&n));
+            }
+            (c, false)
+        }
+        Err(e) => (vec![text(&e)], true),
+    };
+    json::stringify(&Json::obj_from(vec![("content", Json::Arr(content)), ("isError", Json::Bool(err))]), false)
+}
+
+fn v3(j: &Json) -> Option<V3> {
+    let a = j.arr();
+    (a.len() == 3).then(|| [a[0].f(0.0), a[1].f(0.0), a[2].f(0.0)]).filter(|v| v.iter().all(|c| c.is_finite()))
+}
+
+fn color_arg(j: &Json) -> Result<Option<String>, String> {
+    match j.str() {
+        None => Ok(None),
+        Some(s) => match crate::app::parse_bg(s) {
+            Some(Some(c)) => Ok(Some(rgb_hex(c))),
+            _ => Err(format!("not a colour: {s} (#rrggbb or #abc)")),
+        },
+    }
+}
+
+fn find(a: &App, name: &str) -> Result<usize, String> {
+    let o = &a.scene.objects;
+    o.iter().position(|x| x.name == name).or_else(|| o.iter().position(|x| x.name.eq_ignore_ascii_case(name))).ok_or_else(|| format!("no object called {name:?} (state lists them)"))
+}
+
+fn paint(mesh: &mut Mesh, mat: Option<&str>, color: Option<&str>) {
+    for f in &mut mesh.faces {
+        if mat.is_some() || color.is_some() {
+            f.mat = mat.map(String::from);
+            f.color = color.map(String::from).or_else(|| f.color.take());
+        }
+    }
+}
+
+fn check_mat(a: &App, mat: Option<&str>) -> Result<(), String> {
+    match mat {
+        Some(m) if a.scene.material(m).is_none() => Err(format!("no material {m:?}: {}", a.scene.palette.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "))),
+        _ => Ok(()),
+    }
+}
+
+fn call(a: &mut App, name: &str, args: &Json) -> Result<Vec<Json>, String> {
+    let s = |k: &str| args.get(k).str();
+    match name {
+        "state" => Ok(vec![text(&json::stringify(&state(a), true))]),
+        "command" => {
+            let t = s("text").ok_or("text: a slash command, e.g. /l bridge")?;
+            let t = if t.starts_with('/') { t.to_string() } else { format!("/{t}") };
+            if matches!(t.split_whitespace().next(), Some("/q" | "/quit" | "/exit")) {
+                return Err("the person quits spi3derr, not the AI".into());
+            }
+            a.command(&t);
+            Ok(vec![])
+        }
+        "add_box" => {
+            let size = v3(args.get("size")).ok_or("size: [x, y, z] in metres")?;
+            let mat = s("mat");
+            check_mat(a, mat)?;
+            let color = color_arg(args.get("color"))?;
+            let at = match (v3(args.get("center")), v3(args.get("foot"))) {
+                (Some(c), _) => c,
+                (None, Some(f)) => [f[0], f[1] + size[1] / 2.0, f[2]],
+                (None, None) => [0.0, size[1] / 2.0, 0.0],
+            };
+            let mut m = Mesh::cube(size, at, "", "");
+            for f in &mut m.faces {
+                f.mat = mat.map(String::from);
+                f.color = Some(color.clone().unwrap_or_else(|| "#c8c8c8".into()));
+            }
+            add(a, s("name").unwrap_or("box"), m)
+        }
+        "add_mesh" => {
+            let positions: Vec<V3> = args.get("positions").arr().iter().map(v3).collect::<Option<_>>().ok_or("positions: [[x, y, z]…]")?;
+            let mat = s("mat");
+            check_mat(a, mat)?;
+            let color = color_arg(args.get("color"))?.unwrap_or_else(|| "#c8c8c8".into());
+            let mut faces = vec![];
+            for f in args.get("faces").arr() {
+                let (v, fc) = if f.arr().is_empty() { (f.get("v"), color_arg(f.get("color"))?) } else { (f, None) };
+                let v: Vec<u32> = v.arr().iter().map(|i| i.num().map(|n| n as u32)).collect::<Option<_>>().ok_or("faces: [[i, j, k…]…] or [{v, color}…]")?;
+                if v.len() < 3 || v.iter().any(|&i| i as usize >= positions.len()) {
+                    return Err(format!("a face needs 3+ indices below {}", positions.len()));
+                }
+                faces.push(Face { v, mat: mat.map(String::from), color: Some(fc.unwrap_or_else(|| color.clone())), extra: vec![] });
+            }
+            if faces.is_empty() {
+                return Err("faces: [[i, j, k…]…] (counter-clockwise seen from outside)".into());
+            }
+            add(a, s("name").unwrap_or("mesh"), Mesh { positions, faces })
+        }
+        "transform" => {
+            let i = find(a, s("name").ok_or("name")?)?;
+            a.push_undo();
+            let m = &mut a.scene.objects[i].mesh;
+            let foot = m.bounds().foot();
+            if let Some(k) = args.get("scale").num().map(|k| [k; 3]).or_else(|| v3(args.get("scale"))) {
+                for p in &mut m.positions {
+                    *p = [foot[0] + (p[0] - foot[0]) * k[0], foot[1] + (p[1] - foot[1]) * k[1], foot[2] + (p[2] - foot[2]) * k[2]];
+                }
+            }
+            if let Some(d) = args.get("rotate_y").num() {
+                let (sn, cs) = (-d * DEG).sin_cos(); // (positive: counter-clockwise seen from above, as 3Draft)
+                let c = m.bounds().center;
+                for p in &mut m.positions {
+                    let (x, z) = (p[0] - c[0], p[2] - c[2]);
+                    *p = [c[0] + x * cs + z * sn, p[1], c[2] - x * sn + z * cs];
+                }
+            }
+            if let Some(d) = v3(args.get("move")) {
+                m.translate(d);
+            }
+            if let Some(t) = v3(args.get("foot_to")) {
+                let f = m.bounds().foot();
+                m.translate(sub(t, f));
+            }
+            let b = m.bounds();
+            Ok(vec![text(&format!("{}: centre {:?}, size {:?}", a.scene.objects[i].name, round3(b.center), round3(b.size())))])
+        }
+        "recolor" => {
+            let i = find(a, s("name").ok_or("name")?)?;
+            let mat = s("mat");
+            check_mat(a, mat)?;
+            let color = color_arg(args.get("color"))?;
+            if mat.is_none() && color.is_none() {
+                return Err("color (#rrggbb) or mat".into());
+            }
+            a.push_undo();
+            paint(&mut a.scene.objects[i].mesh, mat, color.as_deref());
+            Ok(vec![text(&format!("{} recoloured", a.scene.objects[i].name))])
+        }
+        "remove" => {
+            let i = find(a, s("name").ok_or("name")?)?;
+            a.push_undo();
+            let o = a.scene.objects.remove(i);
+            a.sel.clear();
+            a.target = None;
+            a.solo = None;
+            Ok(vec![text(&format!("{} removed", o.name))])
+        }
+        "camera" => {
+            if a.car.is_some() {
+                return Err("driving: /drive-car again (or Esc) to get out first".into());
+            }
+            if args.get("fit").str().is_some() || args.get("fit") == &Json::Bool(true) {
+                a.fit();
+            }
+            if let Some(e) = v3(args.get("eye")) {
+                a.cam.eye = e;
+            }
+            if let Some(y) = args.get("yaw").num() {
+                a.cam.yaw = y * DEG;
+            }
+            if let Some(p) = args.get("pitch").num() {
+                a.cam.pitch = (p * DEG).clamp(-89.9 * DEG, 89.9 * DEG);
+            }
+            if let Some(f) = args.get("fov").num() {
+                a.cam.fov = f.clamp(1.0, 170.0) * DEG;
+            }
+            if let Some(t) = v3(args.get("look_at")) {
+                a.cam.look_at(t);
+            } else if let Some(n) = s("look_at_object") {
+                let c = a.scene.objects[find(a, n)?].mesh.bounds().center;
+                a.cam.look_at(c);
+            }
+            a.vel = [0.0; 3];
+            a.target = None;
+            Ok(vec![text(&json::stringify(&camera(a), false))])
+        }
+        "air" => {
+            if let Some(b) = s("background") {
+                a.scene.background = crate::app::parse_bg(b).ok_or("background: #rrggbb, #abc, sky, dusk, night, paper or theme")?;
+            }
+            match args.get("fog") {
+                Json::Num(n) => a.scene.fog = n.max(0.0),
+                Json::Str(t) => a.scene.fog = crate::app::parse_fog(t).ok_or("fog: metres, 2k, off")?,
+                Json::Bool(false) => a.scene.fog = 0.0,
+                _ => {}
+            }
+            if let Json::Bool(l) = args.get("light") {
+                a.scene.light = *l;
+            }
+            if let Json::Bool(g) = args.get("glow") {
+                a.scene.glow = *g;
+            }
+            Ok(vec![text(&json::stringify(&view_of(a), false))])
+        }
+        "render" => {
+            let w = args.get("width").f(480.0).clamp(32.0, 1600.0) as usize;
+            let h = args.get("height").f(320.0).clamp(32.0, 1200.0) as usize;
+            let png = picture(a, w, h);
+            Ok(vec![image(&png), text(&format!("{w}×{h} from eye {:?}, {} objects", round3(a.cam.eye), a.scene.objects.len()))])
+        }
+        "save" => {
+            let f = s("file").ok_or("file: name.3draft (in spi3derr's folder)")?;
+            let p = std::path::Path::new(f);
+            if p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                return Err("file: a name inside spi3derr's folder (no absolute path, no ..)".into());
+            }
+            let f = if f.ends_with(".3draft") || f.ends_with(".json") { f.to_string() } else { format!("{f}.3draft") };
+            let n = a.scene.save(&f)?;
+            Ok(vec![text(&format!("saved {f} ({n} bytes): /l {f} opens it"))])
+        }
+        _ => Err(format!("no tool {name}")),
+    }
+}
+
+fn add(a: &mut App, name: &str, m: Mesh) -> Result<Vec<Json>, String> {
+    a.push_undo();
+    let n = if a.scene.objects.iter().any(|o| o.name == name) { a.scene.fresh_name(name) } else { name.to_string() };
+    let b = m.bounds();
+    a.scene.objects.push(Object::new(&n, m));
+    Ok(vec![text(&format!("added {n}: centre {:?}, size {:?}", round3(b.center), round3(b.size())))])
+}
+
+fn round3(v: V3) -> [f64; 3] {
+    v.map(|c| (c * 1000.0).round() / 1000.0)
+}
+
+fn camera(a: &App) -> Json {
+    Json::obj_from(vec![("eye", Json::nums(&round3(a.cam.eye))), ("yaw", Json::Num((a.cam.yaw / DEG * 10.0).round() / 10.0)), ("pitch", Json::Num((a.cam.pitch / DEG * 10.0).round() / 10.0)), ("fov", Json::Num((a.cam.fov / DEG).round()))])
+}
+
+fn view_of(a: &App) -> Json {
+    let mut v = vec![("light", Json::Bool(a.scene.light)), ("glow", Json::Bool(a.scene.glow)), ("fog", Json::Num(a.scene.fog))];
+    v.push(("background", a.scene.background.map(|c| Json::Str(rgb_hex(c))).unwrap_or(Json::Null)));
+    Json::obj_from(v)
+}
+
+fn state(a: &App) -> Json {
+    let b = a.scene.bounds();
+    let objects: Vec<Json> = a
+        .scene
+        .objects
+        .iter()
+        .take(300)
+        .map(|o| {
+            let ob = o.mesh.bounds();
+            Json::obj_from(vec![("name", Json::str_of(&o.name)), ("faces", Json::Num(o.mesh.faces.len() as f64)), ("center", Json::nums(&round3(ob.center))), ("size", Json::nums(&round3(ob.size())))])
+        })
+        .collect();
+    let mut s = vec![
+        ("scene", Json::str_of(&a.scene.name)),
+        ("objects_total", Json::Num(a.scene.objects.len() as f64)),
+        ("faces_total", Json::Num(a.scene.face_count() as f64)),
+        ("bounds", Json::obj_from(vec![("min", Json::nums(&round3(b.min))), ("max", Json::nums(&round3(b.max)))])),
+        ("camera", camera(a)),
+        ("view", view_of(a)),
+        ("materials", Json::Arr(a.scene.palette.iter().map(|m| Json::str_of(&m.name)).collect())),
+        ("busy", Json::Bool(a.busy())),
+    ];
+    if let Some(c) = &a.car {
+        s.push(("driving", Json::obj_from(vec![("kmh", Json::Num(c.kmh().round())), ("at", Json::nums(&round3(c.p)))])));
+    }
+    s.push(("objects", Json::Arr(objects)));
+    Json::obj_from(s)
+}
+
+/// The view as the terminal shows it (twice as fine, averaged), as a PNG.
+pub fn picture(a: &App, w: usize, h: usize) -> Vec<u8> {
+    let ss = 2;
+    let near = if a.car.is_some() { 0.05 } else { (a.unit * 0.005).max(1e-5) };
+    let cam = Camera::new(a.cam.eye, a.cam.yaw, a.cam.pitch, a.cam.fov, w * ss, h * ss, near);
+    let mut big = Image::new(w * ss, h * ss, a.backdrop());
+    if let Some(sky) = &a.scene.sky {
+        render::draw_sky(&sky.points, &cam, &mut big, ss);
+    }
+    render::draw_scene(&a.scene, &cam, &a.look(), &mut big);
+    let img = render::downsample(&big, ss);
+    png(img.w, img.h, &img.rgb)
+}
+
+// ---- the stdio server
+
+const INSTRUCTIONS: &str = "spi3derr: a 3D scene in the person's terminal (1 unit = 1 metre, y is up, the ground is y = 0; faces are listed counter-clockwise seen from outside, flat colours or palette materials, no textures). When spi3derr is running in a terminal the tools change what the person sees at once; otherwise they work on a scene in memory: save it, and the person opens it with /l file. Start with state; build with add_box / add_mesh, shape with transform, recolor, remove; look with render (a PNG) and camera; set the air with air (background, fog, light); anything else the program does is a slash command through command (/l bridge, /fit, /view top, /drive-car, /fog 2k, /bg dusk, /w file, /help word).";
+
+fn tool(name: &str, desc: &str, props: &str, required: &[&str]) -> Json {
+    let props = json::parse(props).unwrap_or(Json::Obj(vec![]));
+    Json::obj_from(vec![
+        ("name", Json::str_of(name)),
+        ("description", Json::str_of(desc)),
+        ("inputSchema", Json::obj_from(vec![("type", Json::str_of("object")), ("properties", props), ("required", Json::Arr(required.iter().map(|r| Json::str_of(r)).collect()))])),
+    ])
+}
+
+pub fn tools() -> Json {
+    let v3 = r#"{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}"#;
+    Json::Arr(vec![
+        tool("state", "What is in the scene: its objects (name, faces, centre, size), bounds, the camera, the view (light, fog, background), the materials, the car when driving.", "{}", &[]),
+        tool("command", "Run any spi3derr slash command, as the person would type it after Enter: /l name (a scene of the model library or a file), /merge, /new, /fit, /view front|top|iso, /mat, /fov, /outline, /drive-car, /fog 2k, /bg dusk, /w file, /help word. Answers with what the program said.", r#"{"text":{"type":"string","description":"e.g. /l bridge"}}"#, &["text"]),
+        tool("add_box", "Add a box (metres). foot: the middle of its bottom (default [0,0,0], standing on the ground); or center.", &format!(r##"{{"name":{{"type":"string"}},"size":{v3},"foot":{v3},"center":{v3},"color":{{"type":"string","description":"#rrggbb"}},"mat":{{"type":"string","description":"a palette material (state lists them)"}}}}"##), &["size"]),
+        tool("add_mesh", "Add an object from points and faces (each face a convex polygon, counter-clockwise seen from outside).", r##"{"name":{"type":"string"},"positions":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"faces":{"type":"array","description":"[[i,j,k…]…] or [{\"v\":[…],\"color\":\"#rrggbb\"}…]"},"color":{"type":"string"},"mat":{"type":"string"}}"##, &["positions", "faces"]),
+        tool("transform", "Change an object: scale (a number or [x,y,z], from its foot), rotate_y (degrees round its centre), move ([dx,dy,dz]), foot_to (put its foot there). In that order.", &format!(r#"{{"name":{{"type":"string"}},"scale":{{}},"rotate_y":{{"type":"number"}},"move":{v3},"foot_to":{v3}}}"#), &["name"]),
+        tool("recolor", "Give an object's faces a colour or a palette material.", r#"{"name":{"type":"string"},"color":{"type":"string"},"mat":{"type":"string"}}"#, &["name"]),
+        tool("remove", "Take an object out of the scene (u in the terminal undoes it).", r#"{"name":{"type":"string"}}"#, &["name"]),
+        tool("camera", "Place the view: fit (the whole scene), eye [x,y,z], yaw / pitch (degrees; yaw 0 looks along -z, positive turns right), fov, look_at [x,y,z] or look_at_object.", &format!(r#"{{"fit":{{"type":"boolean"}},"eye":{v3},"yaw":{{"type":"number"}},"pitch":{{"type":"number"}},"fov":{{"type":"number"}},"look_at":{v3},"look_at_object":{{"type":"string"}}}}"#), &[]),
+        tool("air", "The air: background (#rrggbb, sky, dusk, night, paper, theme; black while the light is off), fog (metres, \"2k\", 0 or \"off\"), light, glow.", r#"{"background":{"type":"string"},"fog":{},"light":{"type":"boolean"},"glow":{"type":"boolean"}}"#, &[]),
+        tool("render", "What the camera sees, as a PNG picture (the terminal's renderer, finer).", r#"{"width":{"type":"number"},"height":{"type":"number"}}"#, &[]),
+        tool("save", "Save the scene as a .3draft file in spi3derr's folder (/l file opens it).", r#"{"file":{"type":"string"}}"#, &["file"]),
+    ])
+}
+
+fn reply(id: &Json, result: Json) -> String {
+    json::stringify(&Json::obj_from(vec![("jsonrpc", Json::str_of("2.0")), ("id", id.clone()), ("result", result)]), false)
+}
+
+fn rpc_error(id: &Json, code: f64, msg: &str) -> String {
+    json::stringify(&Json::obj_from(vec![("jsonrpc", Json::str_of("2.0")), ("id", id.clone()), ("error", Json::obj_from(vec![("code", Json::Num(code)), ("message", Json::str_of(msg))]))]), false)
+}
+
+/// Pass a call to the running terminal program; None when none listens.
+fn forward(port: u16, line: &str) -> Option<String> {
+    let s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(90))).ok()?;
+    let mut w = s.try_clone().ok()?;
+    writeln!(w, "{line}").ok()?;
+    let mut out = String::new();
+    BufReader::new(s).read_line(&mut out).ok()?;
+    (!out.trim().is_empty()).then(|| out.trim().to_string())
+}
+
+/// `spi3derr --mcp [scene]`: the MCP server on stdio.
+pub fn serve(scene_arg: Option<String>) -> i32 {
+    let port = port();
+    let mut alone: Option<App> = None;
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(msg) = json::parse(&line) else {
+            let _ = writeln!(out, "{}", rpc_error(&Json::Null, -32700.0, "parse error"));
+            continue;
+        };
+        let id = msg.get("id").clone();
+        let method = msg.get("method").str().unwrap_or("");
+        if id.is_null() {
+            continue; // a notification (initialized, cancelled…)
+        }
+        let r = match method {
+            "initialize" => {
+                let pv = msg.get("params").get("protocolVersion").str().unwrap_or("2025-06-18").to_string();
+                reply(
+                    &id,
+                    Json::obj_from(vec![
+                        ("protocolVersion", Json::Str(pv)),
+                        ("capabilities", Json::obj_from(vec![("tools", Json::obj_from(vec![]))])),
+                        ("serverInfo", Json::obj_from(vec![("name", Json::str_of("spi3derr")), ("version", Json::str_of(env!("CARGO_PKG_VERSION")))])),
+                        ("instructions", Json::str_of(INSTRUCTIONS)),
+                    ]),
+                )
+            }
+            "ping" => reply(&id, Json::obj_from(vec![])),
+            "tools/list" => reply(&id, Json::obj_from(vec![("tools", tools())])),
+            "tools/call" => {
+                let p = msg.get("params");
+                let call = json::stringify(&Json::obj_from(vec![("name", p.get("name").clone()), ("arguments", p.get("arguments").clone())]), false);
+                let res = match forward(port, &call) {
+                    Some(r) => r,
+                    None => {
+                        let a = alone.get_or_insert_with(|| headless(scene_arg.as_deref()));
+                        let r = answer(a, &call, false);
+                        // a scene of the model library comes on another thread: wait for it (a little)
+                        for _ in 0..600 {
+                            if !a.busy() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                            a.poll();
+                        }
+                        r
+                    }
+                };
+                match json::parse(&res) {
+                    Ok(j) => reply(&id, j),
+                    Err(_) => rpc_error(&id, -32603.0, "bad answer from spi3derr"),
+                }
+            }
+            "resources/list" => reply(&id, Json::obj_from(vec![("resources", Json::Arr(vec![]))])),
+            "prompts/list" => reply(&id, Json::obj_from(vec![("prompts", Json::Arr(vec![]))])),
+            _ => rpc_error(&id, -32601.0, &format!("no method {method}")),
+        };
+        if writeln!(out, "{r}").and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+    0
+}
+
+fn headless(scene_arg: Option<&str>) -> App {
+    let scene = scene_arg.and_then(|s| load_scene(s).ok()).unwrap_or_else(|| crate::scene::Scene::empty("mcp"));
+    let mut a = App::new(scene, crate::store::Store::open(crate::store::default_dir()));
+    a.fit();
+    a
+}
+
+// ---- PNG (stored deflate blocks: no compression library) and base64
+
+fn crc32(data: &[u8], mut c: u32) -> u32 {
+    c = !c;
+    for &b in data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+pub fn png(w: usize, h: usize, rgb: &[[u8; 3]]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(h * (w * 3 + 1));
+    for y in 0..h {
+        raw.push(0);
+        for p in &rgb[y * w..(y + 1) * w] {
+            raw.extend_from_slice(p);
+        }
+    }
+    let mut z = vec![0x78, 0x01];
+    let chunks: Vec<&[u8]> = raw.chunks(65535).collect();
+    for (i, c) in chunks.iter().enumerate() {
+        z.push((i + 1 == chunks.len()) as u8);
+        let n = c.len() as u16;
+        z.extend_from_slice(&n.to_le_bytes());
+        z.extend_from_slice(&(!n).to_le_bytes());
+        z.extend_from_slice(c);
+    }
+    let (mut s1, mut s2) = (1u32, 0u32);
+    for &b in &raw {
+        s1 = (s1 + b as u32) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    z.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut chunk = |kind: &[u8], data: &[u8]| {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc32(data, crc32(kind, 0)).to_be_bytes());
+    };
+    let mut ihdr = vec![];
+    ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
+    chunk(b"IDAT", &z);
+    chunk(b"IEND", &[]);
+    out
+}
+
+pub fn base64(d: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(d.len().div_ceil(3) * 4);
+    for c in d.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            s.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call_json(a: &mut App, name: &str, args: &str) -> Json {
+        let line = format!(r#"{{"name":"{name}","arguments":{args}}}"#);
+        json::parse(&answer(a, &line, false)).unwrap()
+    }
+
+    #[test]
+    fn png_and_base64_are_well_formed() {
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"M"), "TQ==");
+        assert_eq!(crc32(b"IEND", 0), 0xAE42_6082);
+        let p = png(2, 1, &[[255, 0, 0], [0, 0, 255]]);
+        assert_eq!(&p[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert_eq!(&p[p.len() - 8..p.len() - 4], b"IEND");
+    }
+
+    #[test]
+    fn tools_build_look_and_set_the_air() {
+        let mut a = App::new(crate::scene::Scene::empty("t"), crate::store::Store::open(None));
+        let r = call_json(&mut a, "add_box", r##"{"name":"table","size":[2,0.8,1],"color":"#8a5a36"}"##);
+        assert_eq!(r.get("isError"), &Json::Bool(false), "{}", json::stringify(&r, false));
+        assert_eq!(a.scene.objects.len(), 1);
+        assert!((a.scene.objects[0].mesh.bounds().min[1]).abs() < 1e-9); // on the ground
+        call_json(&mut a, "add_mesh", r#"{"name":"tri","positions":[[0,1,0],[1,1,0],[0,1,1]],"faces":[[0,2,1]]}"#);
+        call_json(&mut a, "transform", r#"{"name":"table","move":[0,0,-3],"rotate_y":90}"#);
+        let b = a.scene.objects[0].mesh.bounds();
+        assert!((b.size()[0] - 1.0).abs() < 1e-9 && (b.center[2] + 3.0).abs() < 1e-9);
+        call_json(&mut a, "recolor", r#"{"name":"TABLE","mat":"gold"}"#);
+        assert_eq!(a.scene.objects[0].mesh.faces[0].mat.as_deref(), Some("gold"));
+        call_json(&mut a, "air", r#"{"background":"dusk","fog":"2k"}"#);
+        assert_eq!((a.scene.background, a.scene.fog), (Some([0xe8, 0xa2, 0x7a]), 2000.0));
+        call_json(&mut a, "camera", r#"{"fit":true}"#);
+        let r = call_json(&mut a, "render", r#"{"width":64,"height":40}"#);
+        let img = &r.get("content").arr()[0];
+        assert_eq!(img.get("mimeType").str(), Some("image/png"));
+        let st = call_json(&mut a, "state", "{}");
+        let s = st.get("content").arr()[0].get("text").str().unwrap().to_string();
+        assert!(s.contains("\"table\"") && s.contains("\"tri\""), "{s}");
+        let r = call_json(&mut a, "command", r#"{"text":"/fog off"}"#);
+        assert_eq!(a.scene.fog, 0.0);
+        assert!(r.get("content").arr()[0].get("text").str().unwrap().contains("fog off"));
+        let r = call_json(&mut a, "remove", r#"{"name":"nope"}"#);
+        assert_eq!(r.get("isError"), &Json::Bool(true));
+        let r = call_json(&mut a, "save", r#"{"file":"/etc/x"}"#);
+        assert_eq!(r.get("isError"), &Json::Bool(true));
+    }
+
+    #[test]
+    fn the_terminal_program_answers_over_its_port() {
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let rx = listen(port).unwrap();
+        let t = std::thread::spawn(move || forward(port, r#"{"name":"state","arguments":{}}"#));
+        let mut a = App::new(crate::scene::Scene::empty("live"), crate::store::Store::open(None));
+        let (line, back) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        back.send(answer(&mut a, &line, true)).unwrap();
+        let r = t.join().unwrap().unwrap();
+        assert!(r.contains(r#"\"scene\":\"live\""#), "{r}");
+    }
+}

@@ -3,6 +3,7 @@
 //
 //   spi3derr [scene] [--once] [--cols N --rows N] [--store DIR | --no-store]
 //   spi3derr --md file.md [more.md …] [--width N] [--plain] [--no-images]
+//   spi3derr --mcp [scene]   (the MCP server on stdio: see mcp.rs)
 //
 // scene: a built-in model (globe, stars), a scene of the model library 3draft-models (bridge, lark-4, UP-Explorer-deployed…,
 // fetched with curl and kept), or a .3draft / .scene.json file. Default: globe.
@@ -17,6 +18,7 @@ mod library;
 #[allow(dead_code)]
 mod json;
 mod math;
+mod mcp;
 #[allow(dead_code)]
 mod md;
 mod mdprint;
@@ -46,6 +48,10 @@ fn main() {
     if args.iter().any(|a| a == "-V" || a == "--version") {
         println!("spi3derr {} (from spider-paint v26.11.26003)", env!("CARGO_PKG_VERSION"));
         return;
+    }
+    if args.iter().any(|a| a == "--mcp") {
+        let scene = args.iter().find(|a| !a.starts_with("--")).cloned();
+        std::process::exit(mcp::serve(scene));
     }
     let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let flag = |name: &str| args.iter().any(|a| a == name);
@@ -89,11 +95,15 @@ const USAGE: &str = "spi3derr: spider-paint in a terminal (Rust, no dependencies
   spi3derr [scene] [--store DIR | --no-store]     the program (? inside: the help)
   spi3derr [scene] --once [--cols N --rows N]     one frame printed
   spi3derr --md file.md [more…] [--width N] [--plain] [--no-images]   markdown in colour
+  spi3derr --mcp [scene]                         the MCP server on stdio, for an AI (Copilot, Claude, Codex…): it steers
+                                                 the running spi3derr (127.0.0.1:7373, SPI3DERR_MCP_PORT), or a scene of its own
 
 scenes: globe stars (built in),
 a scene of the model library 3draft-models (lark-4, UP-Explorer-deployed…; fetched with curl, then kept), or a file";
 
 fn run(mut a: app::App) {
+    a.mcp_port = mcp::port();
+    a.mcp = mcp::listen(a.mcp_port);
     let raw = term::Raw::enter();
     let rx = term::events();
     let mut prev: Option<term::Grid> = None;

@@ -22,6 +22,7 @@ starting with **/** is a command. ↑ ↓ in an empty box bring back earlier lin
 | `/drive-car`, `/drive` | **Drive a car** on the scene's ground (1 unit = 1 m), as in spider-paint: **↑** / W gas, **↓** / S brake and, once stopped, reverse, **← →** / A D steer, **Space** handbrake, **Esc** (or `/drive` again) gets out. The car keeps to the highest not-steep surface under it (it climbs slopes and kerbs, not walls); the faster, the less the wheels turn. The terminal never says when a key is let go, so a press holds for half a second and each repeat a little more; a key already held (↑) stays held while another (←) repeats |
 | `/fog 800`, `/fog 2k`, `/fog off` | **Fog**: the world fades into the background colour by that distance (metres; `k` = ×1000). Saved in the scene's `view.fog` |
 | `/bgcolor #rrggbb`, `/bg #abc` | **The background colour** behind the scene: a colour, or `sky` `dusk` `night` `paper`, or `theme` (the terminal's dark ground). Black while the light is off (L). Saved in the scene's `view.background` |
+| `/mcp` | Whether this spi3derr listens for an AI (127.0.0.1:7373): see [MCP](mcp.md) |
 | `/outline [on\|off]` | The edge lines (off at the start, as in spider-paint) |
 | `/store …`, `/keep name #tag` | The [store](store.md) |
 | `/md file` | Show a markdown (or code) file in the help panel |

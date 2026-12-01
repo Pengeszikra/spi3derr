@@ -15,6 +15,7 @@ in the store, and read this help (or any markdown file) in colour.
 - [Edit mode (Q)](edit.md)
 - [The store (7)](store.md)
 - [Commands (Enter, then /)](commands.md)
+- [MCP: an AI builds in spi3derr](mcp.md)
 - [Markdown](markdown.md)
 
 ## In one table
