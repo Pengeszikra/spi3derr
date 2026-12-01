@@ -28,9 +28,23 @@ fn axis_rgb(c: char) -> [u8; 3] {
     }
 }
 
+/// A colour no overlay draws with: the finer overlay layer's blank.
+const SENT: [u8; 3] = [1, 0, 1];
+
 fn put(img: &mut Image, x: i64, y: i64, c: [u8; 3]) {
-    if x >= 0 && y >= 0 && (x as usize) < img.w && (y as usize) < img.h {
-        img.rgb[y as usize * img.w + x as usize] = c;
+    if img.pen <= 1 {
+        if x >= 0 && y >= 0 && (x as usize) < img.w && (y as usize) < img.h {
+            img.rgb[y as usize * img.w + x as usize] = c;
+        }
+        return;
+    }
+    let h = img.pen / 2;
+    for yy in y - h..y - h + img.pen {
+        for xx in x - h..x - h + img.pen {
+            if xx >= 0 && yy >= 0 && (xx as usize) < img.w && (yy as usize) < img.h {
+                img.rgb[yy as usize * img.w + xx as usize] = c;
+            }
+        }
     }
 }
 
@@ -88,8 +102,8 @@ fn wline(img: &mut Image, cam: &Camera, a: V3, b: V3, c: [u8; 3], depth: bool) {
 }
 
 /// Corner ticks round a box of pixels.
-fn ticks(img: &mut Image, x0: f64, y0: f64, x1: f64, y1: f64, c: [u8; 3]) {
-    let l = ((x1 - x0).min(y1 - y0) / 4.0).clamp(2.0, 12.0);
+fn ticks(img: &mut Image, x0: f64, y0: f64, x1: f64, y1: f64, c: [u8; 3], s: f64) {
+    let l = ((x1 - x0).min(y1 - y0) / 4.0).clamp(2.0 * s, 12.0 * s);
     for (cx, cy, sx, sy) in [(x0, y0, 1.0, 1.0), (x1, y0, -1.0, 1.0), (x0, y1, 1.0, -1.0), (x1, y1, -1.0, -1.0)] {
         line(img, (cx, cy, 1.0), (cx + sx * l, cy, 1.0), c, false);
         line(img, (cx, cy, 1.0), (cx, cy + sy * l * 1.0, 1.0), c, false);
@@ -300,11 +314,46 @@ impl App {
         render::draw_scene(&self.scene, &cam, &self.look(), &mut big);
         let img = render::downsample(&big, ss);
         let fcam = cam.scaled(1.0 / ss as f64);
-        let before = self.gpu.then(|| img.rgb.clone());
+        let k = if self.gpu { self.over_k.max(1) } else { 1 };
+        let before = (self.gpu && k == 1).then(|| img.rgb.clone());
+        if k > 1 {
+            // the finer layer for the overlays: blank (SENT), the picture's depth spread over it where the edit mode tests it
+            let (bw, bh) = (img.w * k, img.h * k);
+            let mut big = self.over_buf.take().filter(|b| b.w == bw && b.h == bh).unwrap_or_else(|| Image::new(bw, bh, SENT));
+            big.rgb.fill(SENT);
+            if self.edit.is_some() {
+                for y in 0..bh {
+                    for x in 0..bw {
+                        big.depth[y * bw + x] = img.depth[(y / k) * img.w + x / k];
+                    }
+                }
+            } else {
+                big.depth.fill(f32::INFINITY);
+            }
+            big.pen = ((k as i64 + 4) / 9).max(1);
+            self.over_frame = Some(Frame { img: big, cam: fcam.scaled(k as f64), x0 });
+        }
         self.frame = Some(Frame { img, cam: fcam, x0 });
         self.overlays();
+        if let Some(of) = self.over_frame.take() {
+            let mut rgba = vec![0u8; of.img.rgb.len() * 4];
+            for (i, c) in of.img.rgb.iter().enumerate() {
+                if *c != SENT {
+                    rgba[i * 4..i * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+                }
+            }
+            self.overlay = Some((of.img.w, of.img.h, rgba));
+            self.over_buf = Some(of.img);
+        }
         let fr = self.frame.as_ref().unwrap();
         match before {
+            None if self.gpu => {
+                for y in 0..ph {
+                    for x in 0..pw {
+                        g.set(x0 + x, y, Cell { fg: GROUND, bg: GROUND, ch: '\0', bold: false });
+                    }
+                }
+            }
             None => blit(g, &fr.img, x0, 0),
             Some(b) => {
                 let mut rgba = vec![0u8; b.len() * 4];
@@ -323,15 +372,26 @@ impl App {
         }
     }
 
+    /// Where the overlays draw: the picture itself, or (a window, over_k > 1) a finer layer of their own, k × k pixels a
+    /// picture pixel, so the cursor and the ticks are sharp; the picture stays where it is for the pointer.
+    fn over_take(&mut self, k: usize) -> Frame {
+        if k > 1 { self.over_frame.take().unwrap() } else { self.frame.take().unwrap() }
+    }
+    fn over_put(&mut self, fr: Frame, k: usize) {
+        if k > 1 { self.over_frame = Some(fr) } else { self.frame = Some(fr) }
+    }
+
     fn overlays(&mut self) {
-        let mut fr = self.frame.take().unwrap();
+        let k = if self.gpu && self.over_frame.is_some() { self.over_k.max(1) } else { 1 };
+        let kf = k as f64;
+        let mut fr = self.over_take(k);
         let cam = fr.cam;
         let img = &mut fr.img;
         // the selection (teal) and the target (blue ticks)
         for &i in &self.sel {
             if let Some(o) = self.scene.objects.get(i) {
                 if let Some((a, b, c, d)) = screen_box(&cam, &o.mesh.bounds()) {
-                    ticks(img, a - 1.0, b - 1.0, c + 1.0, d + 1.0, TEAL);
+                    ticks(img, a - kf, b - kf, c + kf, d + kf, TEAL, kf);
                 }
             }
         }
@@ -339,7 +399,7 @@ impl App {
             Some(Tgt::Obj(i)) if self.edit.is_none() => {
                 if let Some(o) = self.scene.objects.get(i) {
                     if let Some((a, b, c, d)) = screen_box(&cam, &o.mesh.bounds()) {
-                        ticks(img, a - 3.0, b - 3.0, c + 3.0, d + 3.0, BLUE);
+                        ticks(img, a - 3.0 * kf, b - 3.0 * kf, c + 3.0 * kf, d + 3.0 * kf, BLUE, kf);
                     }
                 }
             }
@@ -347,7 +407,7 @@ impl App {
                 if let Some(p) = self.tgt_pos(t) {
                     let (x, y, z) = cam.project(p);
                     if z > 0.0 {
-                        ticks(img, x - 6.0, y - 6.0, x + 6.0, y + 6.0, BLUE);
+                        ticks(img, x - 6.0 * kf, y - 6.0 * kf, x + 6.0 * kf, y + 6.0 * kf, BLUE, kf);
                     }
                 }
             }
@@ -368,12 +428,13 @@ impl App {
                             let sel = e.sel.points.contains(&(i as u32));
                             let (xi, yi) = (x.floor() as i64, y.floor() as i64);
                             let seen = xi >= 0 && yi >= 0 && (xi as usize) < img.w && (yi as usize) < img.h && z as f32 <= img.depth[yi as usize * img.w + xi as usize] * 1.01 + 1e-4;
-                            let near = hover.is_some_and(|(hx, hy)| (hx as i64 - xi).abs() <= 1 && (hy as i64 - yi).abs() <= 1);
+                            let ki = k as i64;
+                            let near = hover.is_some_and(|(hx, hy)| (hx as i64 * ki + ki / 2 - xi).abs() <= ki && (hy as i64 * ki + ki / 2 - yi).abs() <= ki);
                             let c = if sel { ORANGE } else if near { [255, 255, 255] } else if seen { [190, 192, 186] } else { [90, 92, 88] };
                             put(img, xi, yi, c);
                             if sel {
-                                put(img, xi + 1, yi, c);
-                                put(img, xi, yi + 1, c);
+                                put(img, xi + img.pen, yi, c);
+                                put(img, xi, yi + img.pen, c);
                             }
                         }
                     }
@@ -394,11 +455,11 @@ impl App {
                 }
             }
         }
-        self.frame = Some(fr);
+        self.over_put(fr, k);
         // a tool: the ring of a turn, the axis of a move or a sizing
         if let Some(t) = self.tool.clone() {
             let (xf, _) = self.tool_xf(0);
-            let mut fr = self.frame.take().unwrap();
+            let mut fr = self.over_take(k);
             let img = &mut fr.img;
             match (t.kind, xf) {
                 (Kind::Turn, Xf::Turn(p, a, ang)) => {
@@ -439,7 +500,7 @@ impl App {
                 }
                 _ => {}
             }
-            self.frame = Some(fr);
+            self.over_put(fr, k);
         }
         // the cursor, as in spider-paint (3Draft's crosshair): a ring and a cross lying on the surface under the pointer (or
         // the middle), turned to the face; over nothing (or a star) a small cross on the screen
@@ -460,11 +521,12 @@ impl App {
                 let r = (self.scene.bounds().radius * 0.07).min(away * 0.03).min((own * 0.5).max(away * 0.004));
                 // a terminal pixel is big: never smaller than 5 of them across the ring's radius, nor bigger than 14
                 let depth = dot(sub(p, cam.eye), cam.f).max(1e-9);
-                let r = r.clamp(5.0 * depth / cam.k, 14.0 * depth / cam.k);
+                let pk = cam.k / kf; // (the picture's pixels, not the finer layer's)
+                let r = r.clamp(5.0 * depth / pk, 14.0 * depth / pk);
                 Some((p, t1, t2, r))
             });
             let plain = if self.mouse.is_none() { self.aim_px() } else { None };
-            let fr = self.frame.as_mut().unwrap();
+            let mut fr = self.over_take(k);
             if let Some((p, t1, t2, r)) = on {
                 let at = |a: f64, b: f64| add(p, add(mul(t1, a * r), mul(t2, b * r)));
                 const CURSOR: [u8; 3] = [92, 200, 218];
@@ -476,13 +538,15 @@ impl App {
                     wline(&mut fr.img, &cam, at(u.cos(), u.sin()), at(v.cos(), v.sin()), CURSOR, false);
                 }
             } else if let Some((x, y)) = plain {
-                let (x, y) = (x as i64, y as i64);
-                for d in 1..3 {
+                let ki = k as i64;
+                let (x, y) = (x as i64 * ki + ki / 2, y as i64 * ki + ki / 2);
+                for d in ki..3 * ki {
                     for (dx, dy) in [(d, 0), (-d, 0), (0, d), (0, -d)] {
                         put(&mut fr.img, x + dx, y + dy, [200, 200, 196]);
                     }
                 }
             }
+            self.over_put(fr, k);
         }
     }
 

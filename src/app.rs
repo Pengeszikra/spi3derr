@@ -278,6 +278,10 @@ pub struct App {
     /// ticks, the tools, the edit mode's points and lines) is kept in `overlay` as RGBA, transparent elsewhere
     pub gpu: bool,
     pub overlay: Option<(usize, usize, Vec<u8>)>,
+    /// a window's overlays at k × k pixels a picture pixel (sharp cursor and ticks); 1: in the picture itself
+    pub over_k: usize,
+    pub over_frame: Option<Frame>,
+    pub over_buf: Option<Image>,
     jobs: Vec<Receiver<Job>>,
 }
 
@@ -353,6 +357,9 @@ impl App {
             mcp_port: 0,
             gpu: false,
             overlay: None,
+            over_k: 1,
+            over_frame: None,
+            over_buf: None,
             jobs: vec![],
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);

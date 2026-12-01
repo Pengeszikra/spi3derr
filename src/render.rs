@@ -66,12 +66,14 @@ pub struct Image {
     pub obj: Vec<i32>,
     pub face: Vec<i32>,
     pub depth: Vec<f32>,
+    /// how many pixels across a drawn point or line is (the overlays at a window's resolution)
+    pub pen: i64,
 }
 
 impl Image {
     pub fn new(w: usize, h: usize, bg: [u8; 3]) -> Image {
         let n = w * h;
-        Image { w, h, rgb: vec![bg; n], obj: vec![-1; n], face: vec![-1; n], depth: vec![f32::INFINITY; n] }
+        Image { w, h, rgb: vec![bg; n], obj: vec![-1; n], face: vec![-1; n], depth: vec![f32::INFINITY; n], pen: 1 }
     }
     pub fn at(&self, x: usize, y: usize) -> (i32, i32) {
         if x >= self.w || y >= self.h {
@@ -109,15 +111,15 @@ pub struct Look {
 }
 
 /// One glow light: the emitting faces of a cell of a 6 × 6 × 6 grid merged at their weighted centre (3Draft's sceneLights).
-struct GlowLight {
-    at: V3,
-    reach: f64,
-    rgb: V3,
+pub struct GlowLight {
+    pub at: V3,
+    pub reach: f64,
+    pub rgb: V3,
 }
 
-const MAX_LIGHTS: usize = 16;
+pub const MAX_LIGHTS: usize = 16;
 
-fn glow_lights(scene: &Scene, pal: &HashMap<String, Material>, look: &Look) -> Vec<GlowLight> {
+pub fn glow_lights(scene: &Scene, pal: &HashMap<String, Material>, look: &Look) -> Vec<GlowLight> {
     // (centre, area × emit, colour 0..1)
     let mut em: Vec<(V3, f64, V3)> = vec![];
     for (oi, o) in scene.objects.iter().enumerate() {
