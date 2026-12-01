@@ -19,6 +19,7 @@ starting with **/** is a command. ↑ ↓ in an empty box bring back earlier lin
 | `/rot deg [x\|y\|z] [foot\|centre\|own]` | Turn the selection (see [Turning things](rotate.md)) |
 | `/mat name [#rrggbb]` | Choose a material, recolour it, or make a new one |
 | `/fov deg`, `/zoom n` | The field of view |
+| `/vehicle starship · car · none` | How the camera moves: the **starship** (a star map starts as one: speed levels scaled by the nearest surface, T turns to a target and brakes there, see [Flying](flying.md)), the car, or the plain camera |
 | `/drive-car`, `/drive` | **Drive a car** on the scene's ground (1 unit = 1 m), as in spider-paint: **↑** / W gas, **↓** / S brake and, once stopped, reverse, **← →** / A D steer, **Space** handbrake, **Esc** (or `/drive` again) gets out. The car keeps to the highest not-steep surface under it (it climbs slopes and kerbs, not walls); the faster, the less the wheels turn. The terminal never says when a key is let go, so a press holds for half a second and each repeat a little more; a key already held (↑) stays held while another (←) repeats |
 | `/fog 800`, `/fog 2k`, `/fog off` | **Fog**: the world fades into the background colour by that distance (metres; `k` = ×1000). Saved in the scene's `view.fog` |
 | `/bgcolor #rrggbb`, `/bg #abc` | **The background colour** behind the scene: a colour, or `sky` `dusk` `night` `paper`, or `theme` (the terminal's dark ground). Black while the light is off (L). Saved in the scene's `view.background` |

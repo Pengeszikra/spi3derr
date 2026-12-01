@@ -1,7 +1,7 @@
 // The screen: the picture (two pixels a cell, ▀), what is drawn over it (the target's ticks, the selection, the edit
 // mode's points and lines, the turn's ring), the store pane on the left, the palette on the right, the status line and
 // the Enter box under it; or the help in place of all that.
-use crate::app::{App, Frame, Kind, Line, Scope, Tgt};
+use crate::app::{App, Frame, Kind, Line, Overlay, Scope, Tgt};
 use crate::edit::{self, Mode, Xf};
 use crate::math::*;
 use crate::render::{self, Camera, Image, Look, GROUND};
@@ -32,6 +32,12 @@ fn axis_rgb(c: char) -> [u8; 3] {
 const SENT: [u8; 3] = [1, 0, 1];
 
 fn put(img: &mut Image, x: i64, y: i64, c: [u8; 3]) {
+    let t = &mut img.touched;
+    let h = img.pen / 2;
+    t[0] = t[0].min(x - h);
+    t[1] = t[1].min(y - h);
+    t[2] = t[2].max(x - h + img.pen);
+    t[3] = t[3].max(y - h + img.pen);
     if img.pen <= 1 {
         if x >= 0 && y >= 0 && (x as usize) < img.w && (y as usize) < img.h {
             img.rgb[y as usize * img.w + x as usize] = c;
@@ -298,7 +304,9 @@ impl App {
     }
 
     fn picture(&mut self, g: &mut Grid, x0: usize, pw: usize, ph: usize) {
-        let (w, h) = (pw, ph * 2);
+        // a window (gpu): the picture for the pointer is pick_scale times finer than the cells, and it is not shown
+        let ps = if self.gpu { self.pick_scale.max(1) } else { 1 };
+        let (w, h) = (pw * ps, ph * 2 * ps);
         if w == 0 || h == 0 {
             return;
         }
@@ -307,28 +315,48 @@ impl App {
         // (in the car the eye is 1.3 m above the road: the near plane must not cut the bonnet's view of the kerb)
         let near = if self.car.is_some() { 0.05 } else { (self.unit * 0.005).max(1e-5) };
         let cam = Camera::new(self.cam.eye, self.cam.yaw, self.cam.pitch, self.lens(w as f64, h as f64), w * ss, h * ss, near);
-        let mut big = Image::new(w * ss, h * ss, self.backdrop());
-        if let Some(sky) = &self.scene.sky {
-            render::draw_sky(&sky.points, &cam, &mut big, ss);
-        }
-        render::draw_scene(&self.scene, &cam, &self.look(), &mut big);
-        let img = render::downsample(&big, ss);
         let fcam = cam.scaled(1.0 / ss as f64);
+        // a window: when only the pointer moved (the same view, the same scene) the picture for the pointer is the last one
+        let key = self.gpu.then(|| self.frame_key(w, h)).flatten();
+        let img = match (key, &self.frame_base) {
+            (Some(k), Some((k0, base))) if k == *k0 => base.clone(),
+            // a window while the view moves: the GPU draws it; the picture for the pointer waits until the view stands (on a
+            // big map it costs a whole software frame)
+            _ if self.gpu && self.fast => Image::new(w, h, self.backdrop()),
+            _ => {
+                let mut big = Image::new(w * ss, h * ss, self.backdrop());
+                if let Some(sky) = &self.scene.sky {
+                    render::draw_sky(&sky.points, &cam, &mut big, ss);
+                }
+                render::draw_scene(&self.scene, &cam, &self.look(), &mut big);
+                let img = render::downsample(&big, ss);
+                self.frame_base = key.map(|k| (k, img.clone()));
+                img
+            }
+        };
         let k = if self.gpu { self.over_k.max(1) } else { 1 };
-        let before = (self.gpu && k == 1).then(|| img.rgb.clone());
-        if k > 1 {
-            // the finer layer for the overlays: blank (SENT), the picture's depth spread over it where the edit mode tests it
+        if self.gpu {
+            // the overlays' own layer, k × k pixels a picture pixel: blank (SENT) where the last frame drew, the picture's depth
+            // spread over it where the edit mode tests it
             let (bw, bh) = (img.w * k, img.h * k);
             let mut big = self.over_buf.take().filter(|b| b.w == bw && b.h == bh).unwrap_or_else(|| Image::new(bw, bh, SENT));
-            big.rgb.fill(SENT);
+            let t = big.touched;
+            if t[2] > t[0] {
+                for y in t[1].max(0) as usize..(t[3] as usize).min(bh) {
+                    big.rgb[y * bw + t[0].max(0) as usize..y * bw + (t[2] as usize).min(bw)].fill(SENT);
+                }
+            }
+            big.touched = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
             if self.edit.is_some() {
                 for y in 0..bh {
                     for x in 0..bw {
                         big.depth[y * bw + x] = img.depth[(y / k) * img.w + x / k];
                     }
                 }
-            } else {
+                big.deep = true;
+            } else if big.deep {
                 big.depth.fill(f32::INFINITY);
+                big.deep = false;
             }
             big.pen = ((k as i64 + 4) / 9).max(1);
             self.over_frame = Some(Frame { img: big, cam: fcam.scaled(k as f64), x0 });
@@ -336,40 +364,49 @@ impl App {
         self.frame = Some(Frame { img, cam: fcam, x0 });
         self.overlays();
         if let Some(of) = self.over_frame.take() {
-            let mut rgba = vec![0u8; of.img.rgb.len() * 4];
-            for (i, c) in of.img.rgb.iter().enumerate() {
-                if *c != SENT {
-                    rgba[i * 4..i * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            // only the box the overlays drew in goes to the window
+            let t = of.img.touched;
+            let (bw, bh) = (of.img.w as i64, of.img.h as i64);
+            let (tx0, ty0, tx1, ty1) = (t[0].clamp(0, bw), t[1].clamp(0, bh), t[2].clamp(0, bw), t[3].clamp(0, bh));
+            let (sw, sh) = ((tx1 - tx0).max(0) as usize, (ty1 - ty0).max(0) as usize);
+            let mut rgba = vec![0u8; sw * sh * 4];
+            for y in 0..sh {
+                for x in 0..sw {
+                    let c = of.img.rgb[(ty0 as usize + y) * of.img.w + tx0 as usize + x];
+                    if c != SENT {
+                        rgba[(y * sw + x) * 4..(y * sw + x) * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+                    }
                 }
             }
-            self.overlay = Some((of.img.w, of.img.h, rgba));
+            self.overlay = Some(Overlay { w: of.img.w, h: of.img.h, x: tx0 as usize, y: ty0 as usize, sw, sh, rgba });
             self.over_buf = Some(of.img);
         }
-        let fr = self.frame.as_ref().unwrap();
-        match before {
-            None if self.gpu => {
-                for y in 0..ph {
-                    for x in 0..pw {
-                        g.set(x0 + x, y, Cell { fg: GROUND, bg: GROUND, ch: '\0', bold: false });
-                    }
+        if self.gpu {
+            for y in 0..ph {
+                for x in 0..pw {
+                    g.set(x0 + x, y, Cell { fg: GROUND, bg: GROUND, ch: '\0', bold: false });
                 }
             }
-            None => blit(g, &fr.img, x0, 0),
-            Some(b) => {
-                let mut rgba = vec![0u8; b.len() * 4];
-                for (k, (o, n)) in b.iter().zip(&fr.img.rgb).enumerate() {
-                    if o != n {
-                        rgba[k * 4..k * 4 + 4].copy_from_slice(&[n[0], n[1], n[2], 255]);
-                    }
-                }
-                self.overlay = Some((fr.img.w, fr.img.h, rgba));
-                for y in 0..ph {
-                    for x in 0..pw {
-                        g.set(x0 + x, y, Cell { fg: GROUND, bg: GROUND, ch: '\0', bold: false });
-                    }
-                }
-            }
+        } else {
+            let fr = self.frame.as_ref().unwrap();
+            blit(g, &fr.img, x0, 0);
         }
+    }
+
+    /// What the picture for the pointer depends on (the view, its size, the scene as it stands, what is shown); None: draw it
+    /// every time (a tool, the edit mode, a story, a brush: they change it as the pointer moves).
+    fn frame_key(&self, w: usize, h: usize) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        if self.tool.is_some() || self.edit.is_some() || self.playing() || self.brush.is_some() || self.preview.is_some() {
+            return None;
+        }
+        let mut s = std::collections::hash_map::DefaultHasher::new();
+        for v in [self.cam.eye[0], self.cam.eye[1], self.cam.eye[2], self.cam.yaw, self.cam.pitch, self.cam.fov, self.scene.fog] {
+            v.to_bits().hash(&mut s);
+        }
+        (w, h, &self.scene.name, self.scene.objects.len(), self.scene.face_count(), self.edits).hash(&mut s);
+        (self.outline, self.scene.light, self.scene.glow, self.scene.background, self.solo, self.player.is_some(), self.sp_lens).hash(&mut s);
+        Some(s.finish())
     }
 
     /// Where the overlays draw: the picture itself, or (a window, over_k > 1) a finer layer of their own, k × k pixels a
@@ -613,6 +650,20 @@ impl App {
                 p.speed,
                 if p.cam { "story camera (/cam)" } else { "camera free (/cam)" }
             )
+        } else if let Some(sh) = self.ship.as_ref().filter(|_| self.car.is_none()) {
+            // the starship, as spider-paint's: the speed and the real motion in ly / AU / km a second, the levels
+            let mut s = format!("🚀 {}/s · {}·{}·{} · v {}/s · ω {:.1}°/s", crate::ship::ly_text(sh.set), sh.f, sh.r, sh.u, crate::ship::ly_text(sh.speed), sh.omega);
+            if let Some(t) = self.target {
+                if let Some(b) = self.tgt_body(t) {
+                    let d = (len(sub(b.at, self.cam.eye)) - b.size).max(0.0);
+                    s += &format!(" · ◎ {} {}{}", self.tgt_name(t), crate::ship::ly_text(d), if sh.steer { " · turning to it" } else { "" });
+                }
+                s += " · W S speed · T Tab target · Esc let go · Space stop";
+            } else {
+                s += " · W S speed · A D R F side, up · T target · Tab next · Space stop";
+            }
+            s += &format!(" · {:.0} fps", self.fps);
+            s
         } else {
             let v = self.vel;
             let vlen = len(v);

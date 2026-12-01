@@ -21,6 +21,7 @@ pub mod mesh;
 #[allow(dead_code)]
 pub mod render;
 pub mod scene;
+pub mod ship;
 pub mod store;
 pub mod story;
 pub mod term;

@@ -68,12 +68,15 @@ pub struct Image {
     pub depth: Vec<f32>,
     /// how many pixels across a drawn point or line is (the overlays at a window's resolution)
     pub pen: i64,
+    /// the box drawn in (x0, y0, x1, y1; empty when x1 <= x0), and whether the depth was written (the overlays' layer)
+    pub touched: [i64; 4],
+    pub deep: bool,
 }
 
 impl Image {
     pub fn new(w: usize, h: usize, bg: [u8; 3]) -> Image {
         let n = w * h;
-        Image { w, h, rgb: vec![bg; n], obj: vec![-1; n], face: vec![-1; n], depth: vec![f32::INFINITY; n], pen: 1 }
+        Image { w, h, rgb: vec![bg; n], obj: vec![-1; n], face: vec![-1; n], depth: vec![f32::INFINITY; n], pen: 1, touched: [i64::MAX, i64::MAX, i64::MIN, i64::MIN], deep: false }
     }
     pub fn at(&self, x: usize, y: usize) -> (i32, i32) {
         if x >= self.w || y >= self.h {

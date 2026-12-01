@@ -117,6 +117,9 @@ pub struct Sky {
     pub yaw: f64,
     pub pitch: f64,
     pub raw: std::sync::Arc<Json>,
+    /// the objects as bodies (where, how big, far or not) for the starship; points[first_obj + k] is bodies[k]
+    pub bodies: Vec<crate::ship::Body>,
+    pub first_obj: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -340,8 +343,14 @@ pub(crate) fn load_sky(s: &Json, palette: &[Material]) -> Sky {
     let start = s.get("start");
     let eye = start.get("eye").vec3().unwrap_or([0.0; 3]);
     let mut pts: Vec<(SkyPoint, f64, bool)> = vec![];
+    let mut bodies = vec![];
     for o in s.get("objects").arr() {
         let Some(at) = o.get("at").vec3() else { continue };
+        let core_size = match o.get("scale") {
+            Json::Num(n) => *n,
+            sc => sc.get("core").num().or_else(|| sc.get("*").num()).unwrap_or(1.0),
+        };
+        bodies.push(crate::ship::Body { at, size: core_size, far: o.get("far").bool().unwrap_or(false), galaxy: o.get("mats").get("core").str() == Some("gal-ghost") });
         let d = len(sub(at, eye)).max(1e-12);
         let core = o.get("mats").get("core").str();
         let hex = o.get("glowColor").str().or_else(|| core.and_then(|c| palette.iter().find(|m| m.name == c)).map(|m| m.color.as_str())).or_else(|| o.get("color").str()).unwrap_or("#c8c8c8");
@@ -374,9 +383,10 @@ pub(crate) fn load_sky(s: &Json, palette: &[Material]) -> Sky {
     for k in (0..cp.len().saturating_sub(2)).step_by(3) {
         points.push(SkyPoint { name: String::new(), kind: "cloud".into(), at: [cp[k].f(0.0) * unit, cp[k + 1].f(0.0) * unit, cp[k + 2].f(0.0) * unit], rgb: [150, 160, 200], b: 0.22, big: 0 });
     }
+    let first_obj = points.len();
     points.extend(pts.into_iter().map(|p| p.0));
     // spider's start yaw / pitch are a lookFrom's (pitch > 0 looks down); here pitch > 0 looks up
-    Sky { points, eye, yaw: start.get("yaw").f(0.0) * DEG, pitch: -start.get("pitch").f(0.0) * DEG, raw: std::sync::Arc::new(s.clone()) }
+    Sky { points, eye, yaw: start.get("yaw").f(0.0) * DEG, pitch: -start.get("pitch").f(0.0) * DEG, raw: std::sync::Arc::new(s.clone()), bodies, first_obj }
 }
 
 #[cfg(test)]

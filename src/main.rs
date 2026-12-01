@@ -97,7 +97,7 @@ fn run(mut a: app::App) {
         hook(p);
     }));
     loop {
-        let moving = a.vel.iter().any(|v| *v != 0.0) || a.car.as_ref().is_some_and(|c| c.moving()) || a.store_open || a.busy() || matches!(a.line, app::Line::Note { .. });
+        let moving = a.in_motion() || a.store_open || a.busy() || matches!(a.line, app::Line::Note { .. });
         // ~60 frames a second while something moves: the time the last frame took is taken off the wait
         let wait = if moving { Duration::from_millis(16).saturating_sub(last_draw.elapsed()).max(Duration::from_millis(1)) } else { Duration::from_millis(120) };
         match rx.recv_timeout(wait) {
@@ -133,7 +133,7 @@ fn run(mut a: app::App) {
                 a.dirty = true;
             }
         }
-        let fast = a.vel.iter().any(|v| *v != 0.0) || a.playing() || a.car.as_ref().is_some_and(|c| c.moving());
+        let fast = a.in_motion();
         if a.fast && !fast {
             a.dirty = true; // (stopped: once more, sharp)
         }

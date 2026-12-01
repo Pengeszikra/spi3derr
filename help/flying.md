@@ -33,6 +33,19 @@ pane of glass) is felt too: only an object made see-through with **O** lets the 
 
 ## A sky
 
-`stars` is a star map: thousands of objects light years apart, drawn as points, each as bright as it looks from where
-you are. Fly among them with W A S D R F (a press is a fiftieth of the typical distance), target a star with a click,
-T or the box, and swing round it.
+`stars` and `deepsky` are star maps: thousands of objects light years apart, drawn as points, each as bright as it looks
+from where you are (in the desktop window, spi3desker, as Spider Paint draws them: galaxies, black holes, planets, glows).
+
+**A star map starts as a starship**, as in Spider Paint (`/vehicle starship · car · none` switches; 1 unit = 1 light year):
+
+| Key | The starship |
+|---|---|
+| W / S | A speed level forward / back: each level faster than the last (1, 2.7, 5.6, 9.9, 16 … × 0.25 ly/s), and the whole speed scales with the distance to the nearest surface, so the same keys cross a planet's sky, the Solar System and the gap between galaxies |
+| A D, R F | Levels sideways, up and down |
+| T, Tab, a click, the box | A target: the ship turns towards it and keeps its speed; a braking program slows it as it closes in and stops it at the target's surface (a galaxy only when you come faster than 100 000 ly/s, once, so you can fly into it); flown past, the target is let go |
+| Esc | Let go of the target, keep the speed |
+| Space | Stop |
+| a drag, the arrows | Turn the ship (the turn towards the target stops) |
+
+The status line reads as Spider Paint's: 🚀 the speed the levels ask for, the levels (forward·side·up), v the real speed
+(the braking included), ω how fast the view turns, and the target with its distance, in ly, AU or km.

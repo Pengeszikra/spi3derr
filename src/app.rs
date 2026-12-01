@@ -3,6 +3,7 @@
 // mode (Q), the store (7), the palette (P), the help (?), and the Enter box (find a target, or a /command).
 // The drawing is in view.rs.
 use crate::car::{self, Car, Pedal};
+use crate::ship::{self, Ship};
 use crate::edit::{self, Mode, Sel, Xf};
 use crate::help::{self, Help};
 use crate::library::{self, Entry};
@@ -211,6 +212,19 @@ pub enum Job {
 }
 
 /// The picture as last drawn: what the pointer finds.
+/// What a window's overlays drew (the cursor, the ticks…): the layer's size (w × h), and the box drawn in (x, y, sw × sh) as RGBA,
+/// transparent where nothing was drawn.
+#[derive(Clone, Debug)]
+pub struct Overlay {
+    pub w: usize,
+    pub h: usize,
+    pub x: usize,
+    pub y: usize,
+    pub sw: usize,
+    pub sh: usize,
+    pub rgba: Vec<u8>,
+}
+
 pub struct Frame {
     pub img: Image,
     pub cam: Camera,
@@ -234,6 +248,8 @@ pub struct App {
     pub edit: Option<EditState>,
     undo: Vec<Snap>,
     redo: Vec<Snap>,
+    /// every change to the scene's objects counts here (undo, redo, an edit): the window's cached picture for the pointer
+    pub edits: u64,
     pub store: Store,
     pub store_open: bool,
     pub store_focus: bool,
@@ -277,7 +293,9 @@ pub struct App {
     /// the software frame is still made (once a pixel) for the pointer, and what the overlays drew on it (the cursor, the
     /// ticks, the tools, the edit mode's points and lines) is kept in `overlay` as RGBA, transparent elsewhere
     pub gpu: bool,
-    pub overlay: Option<(usize, usize, Vec<u8>)>,
+    pub overlay: Option<Overlay>,
+    /// the last picture for the pointer and what it was drawn for (frame_key)
+    pub frame_base: Option<(u64, Image)>,
     /// a window's overlays at k × k pixels a picture pixel (sharp cursor and ticks); 1: in the picture itself
     pub over_k: usize,
     pub over_frame: Option<Frame>,
@@ -285,6 +303,13 @@ pub struct App {
     /// Spider Paint's lens (a desktop window): the field of view across the picture's longer side (35° at the start), and
     /// the start view framed as Spider Paint frames it; off: spi3derr's own (across the shorter side, 60°)
     pub sp_lens: bool,
+    /// the starship (a star map starts as one; /vehicle starship · none)
+    pub ship: Option<Ship>,
+    /// the pointer between the cells (a window knows it to the pixel): cells, with a fraction; the picture for the pointer is
+    /// then `pick_scale` times finer than the cells
+    pub fine: Option<(f64, f64)>,
+    pub pick_scale: usize,
+    drag_fine: Option<(f64, f64)>,
     jobs: Vec<Receiver<Job>>,
 }
 
@@ -322,6 +347,7 @@ impl App {
             tool: None,
             edit: None,
             undo: vec![],
+            edits: 0,
             redo: vec![],
             store,
             store_open: false,
@@ -360,16 +386,22 @@ impl App {
             mcp_port: 0,
             gpu: false,
             overlay: None,
+            frame_base: None,
             over_k: 1,
             over_frame: None,
             over_buf: None,
             sp_lens: false,
+            ship: None,
+            fine: None,
+            pick_scale: 1,
+            drag_fine: None,
             jobs: vec![],
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         if let Some(e) = a.scene.edges {
             a.outline = e;
         }
+        a.ship = a.scene.sky.as_ref().map(|_| Ship::new());
         a.fit();
         if a.scene.story.is_some() {
             // (a story from the command line: the player starts as with /l)
@@ -448,6 +480,28 @@ impl App {
             Tgt::Sky(i) => self.scene.sky.as_ref().and_then(|s| s.points.get(i)).map(|p| p.at),
         }
     }
+    /// The target as a body (its middle and size) for the starship.
+    pub fn tgt_body(&self, t: Tgt) -> Option<ship::Body> {
+        match t {
+            Tgt::Obj(i) => self.scene.objects.get(i).filter(|o| !o.mesh.positions.is_empty()).map(|o| {
+                let b = o.mesh.bounds();
+                ship::Body { at: b.center, size: b.radius, far: false, galaxy: false }
+            }),
+            Tgt::Sky(i) => {
+                let s = self.scene.sky.as_ref()?;
+                match i.checked_sub(s.first_obj).and_then(|k| s.bodies.get(k)) {
+                    Some(b) => Some(*b),
+                    None => s.points.get(i).map(|p| ship::Body { at: p.at, size: 0.0, far: true, galaxy: false }),
+                }
+            }
+        }
+    }
+
+    /// Is the camera moving by itself (flying, driving, a story playing)? The window draws again while it is.
+    pub fn in_motion(&self) -> bool {
+        self.vel.iter().any(|v| *v != 0.0) || self.car.as_ref().is_some_and(|c| c.moving()) || self.ship.as_ref().is_some_and(|s| s.moving()) || self.playing()
+    }
+
     pub fn tgt_name(&self, t: Tgt) -> String {
         match t {
             Tgt::Obj(i) => self.scene.objects.get(i).map(|o| o.name.clone()).unwrap_or_default(),
@@ -457,6 +511,16 @@ impl App {
 
     pub fn set_target(&mut self, t: Option<Tgt>) {
         self.target = t;
+        // the starship turns towards it by itself, keeping its speed (and brakes at it)
+        if let Some(sh) = self.ship.as_mut() {
+            if t.is_some() {
+                sh.aim();
+            } else {
+                sh.steer = false;
+            }
+            self.dirty = true;
+            return;
+        }
         if let Some(p) = t.and_then(|t| self.tgt_pos(t)) {
             self.cam.look_at(p);
             // too close or too far: a view that shows it
@@ -474,6 +538,23 @@ impl App {
 
     /// Time passes: the camera flies with its speed (round the target when there is one).
     pub fn tick(&mut self, dt: f64) -> bool {
+        if self.ship.is_some() && self.car.is_none() && self.player.is_none() {
+            let target = self.target.and_then(|t| self.tgt_body(t));
+            let empty = vec![];
+            let bodies = self.scene.sky.as_ref().map(|s| &s.bodies).unwrap_or(&empty);
+            let sh = self.ship.as_mut().unwrap();
+            let was = sh.moving();
+            let (eye, yaw, pitch, keep) = sh.step(dt, self.cam.eye, self.cam.yaw, self.cam.pitch, &ship::Ctx { bodies, target });
+            self.cam.eye = eye;
+            self.cam.yaw = yaw;
+            self.cam.pitch = pitch.clamp(-89.9 * DEG, 89.9 * DEG);
+            let now = sh.moving();
+            if !keep {
+                self.target = None;
+                self.note("the target is behind: free flight");
+            }
+            return was || now;
+        }
         if let Some(c) = self.car.as_mut() {
             let was = c.moving();
             c.step(dt);
@@ -523,7 +604,10 @@ impl App {
 
     /// Arrow keys / a drag: the view turns (round the target when there is one).
     pub fn turn(&mut self, dyaw: f64, dpitch: f64) {
-        if let Some(t) = self.target.and_then(|t| self.tgt_pos(t)) {
+        if let Some(sh) = self.ship.as_mut() {
+            sh.steer = false; // (the hand takes the helm)
+        }
+        if let Some(t) = self.target.filter(|_| self.ship.is_none()).and_then(|t| self.tgt_pos(t)) {
             let d = len(sub(t, self.cam.eye));
             self.cam.yaw += dyaw;
             self.cam.pitch = (self.cam.pitch + dpitch).clamp(-89.9 * DEG, 89.9 * DEG);
@@ -551,8 +635,17 @@ impl App {
     pub fn aim_px(&self) -> Option<(usize, usize)> {
         let fr = self.frame.as_ref()?;
         let (w, h) = (fr.img.w, fr.img.h);
+        let s = if self.gpu { self.pick_scale.max(1) } else { 1 };
+        // a window: the pointer to the pixel (fine), the picture s times finer than the cells
+        if let (Some((fx, fy)), Some(_)) = (self.fine.filter(|_| self.gpu), self.mouse) {
+            let (px, py) = ((fx - fr.x0 as f64) * s as f64, fy * 2.0 * s as f64);
+            if px >= 0.0 && py >= 0.0 && (px as usize) < w && (py as usize) < h {
+                return Some((px as usize, py as usize));
+            }
+            return Some((w / 2, (h / 4) * 2));
+        }
         match self.mouse {
-            Some((x, y)) if x >= fr.x0 && x - fr.x0 < w && y * 2 < h => Some((x - fr.x0, y * 2)),
+            Some((x, y)) if x >= fr.x0 && (x - fr.x0) * s < w && y * 2 * s < h => Some(((x - fr.x0) * s + s / 2, y * 2 * s + s / 2)),
             _ => Some((w / 2, (h / 4) * 2)),
         }
     }
@@ -618,6 +711,7 @@ impl App {
         Snap { objects: self.scene.objects.clone(), palette: self.scene.palette.clone() }
     }
     pub fn push_undo(&mut self) {
+        self.edits += 1;
         self.undo.push(self.snap());
         if self.undo.len() > 64 {
             self.undo.remove(0);
@@ -631,6 +725,7 @@ impl App {
         self.after_change();
     }
     pub fn undo(&mut self) {
+        self.edits += 1;
         if self.tool.is_some() {
             return self.cancel_tool();
         }
@@ -644,6 +739,7 @@ impl App {
         }
     }
     pub fn redo(&mut self) {
+        self.edits += 1;
         match self.redo.pop() {
             Some(s) => {
                 self.undo.push(self.snap());
@@ -1433,6 +1529,11 @@ impl App {
     }
 
     fn speed_key(&mut self, c: char) {
+        if let Some(sh) = self.ship.as_mut() {
+            sh.level(c);
+            self.dirty = true;
+            return;
+        }
         let s = self.unit;
         match c {
             'w' => self.vel[2] += s,
@@ -2117,6 +2218,21 @@ impl App {
                     self.note("MCP: not listening here")
                 }
             }
+            "vehicle" => match arg.trim() {
+                "starship" | "ship" => {
+                    self.car = None;
+                    self.vel = [0.0; 3];
+                    self.ship = Some(Ship::new());
+                    self.note("🚀 starship: W S speed levels · A D R F sideways, up · T turn to the target (it brakes there) · Esc let go · Space stop");
+                }
+                "car" => self.command("/drive-car"),
+                "none" | "off" | "-" => {
+                    self.ship = None;
+                    self.car = None;
+                    self.note("the plain camera: W A S D R F speed steps");
+                }
+                _ => self.note(format!("/vehicle starship · car · none (now: {})", if self.car.is_some() { "car" } else if self.ship.is_some() { "starship" } else { "none" })),
+            },
             "drive-car" | "drive" => {
                 if self.car.is_some() || arg.trim() == "off" {
                     return self.leave_car();
@@ -2124,6 +2240,7 @@ impl App {
                 if self.edit.is_some() {
                     return self.note("Q leaves the edit mode first");
                 }
+                self.ship = None;
                 let c = Car::new(&self.scene, self.cam.eye, self.cam.yaw);
                 if !c.has_ground() {
                     return self.note("no ground to drive on in this scene");
@@ -2219,6 +2336,7 @@ impl App {
         self.player = s.story.clone().map(|story| Player { story, t: 0.0, playing: true, speed: 1.0, cam: true, last_cam: None, shown: None });
         let info = if let Some(sky) = &s.sky { format!("{}: {} sky objects (seen from its start)", s.name, sky.points.iter().filter(|p| !p.name.is_empty()).count()) } else { format!("{}: {} objects, {} faces", s.name, s.objects.len(), s.face_count()) };
         self.scene = s;
+        self.ship = self.scene.sky.as_ref().map(|_| Ship::new());
         if let Some(e) = self.scene.edges {
             self.outline = e;
         }
@@ -2441,6 +2559,9 @@ impl App {
             Key::Char('g') => self.start_tool(Kind::Grab),
             Key::Char(' ') => {
                 self.vel = [0.0; 3];
+                if let Some(sh) = self.ship.as_mut() {
+                    sh.stop();
+                }
             }
             Key::Char(',') | Key::Char('.') | Key::Char('<') | Key::Char('>') => {
                 let d = match k {
@@ -2468,6 +2589,9 @@ impl App {
                     self.palette_open = false;
                 } else if self.target.is_some() {
                     self.target = None;
+                    if let Some(sh) = self.ship.as_mut() {
+                        sh.steer = false;
+                    }
                     self.note("free flight");
                 } else if !self.sel.is_empty() {
                     self.sel.clear();
@@ -2610,6 +2734,20 @@ impl App {
             return;
         }
         if motion {
+            if let (Some(_), Some((fx, fy)), true) = (self.drag, self.fine, self.gpu) {
+                if button == 0 {
+                    // a window: the drag turns by the pixel, not by the cell
+                    let (ox, oy) = self.drag_fine.unwrap_or((fx, fy));
+                    let (dx, dy) = (fx - ox, fy - oy);
+                    if dx != 0.0 || dy != 0.0 {
+                        let k = self.cam.fov / (60.0 * DEG);
+                        self.turn(dx * 3.0 * DEG * k, -dy * 6.0 * DEG * k);
+                        self.drag_fine = Some((fx, fy));
+                        self.drag = Some((x, y, true));
+                    }
+                    return;
+                }
+            }
             if let Some((dx0, dy0, _)) = self.drag {
                 if button == 0 {
                     let (dx, dy) = (x as f64 - dx0 as f64, y as f64 - dy0 as f64);
@@ -2638,6 +2776,7 @@ impl App {
                 return;
             }
             self.drag = Some((x, y, false));
+            self.drag_fine = self.fine;
             return;
         }
         if button == 2 && !release {
