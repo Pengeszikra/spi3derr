@@ -43,6 +43,8 @@ pub struct Ground {
     tris: Vec<[V3; 3]>,
     x0: f64,
     z0: f64,
+    /// the far corner of the ground (x, z)
+    end: (f64, f64),
     cell: f64,
     cells: std::collections::HashMap<(i64, i64), Vec<u32>>,
     big: Vec<u32>,
@@ -73,7 +75,7 @@ impl Ground {
         }
         let n = tris.len().max(1) as f64;
         let cell = if tris.is_empty() { 1.0 } else { ((((x1 - x0) * (z1 - z0)) / n).sqrt() * 2.0).max(0.5) };
-        let mut g = Ground { tris: vec![], x0, z0, cell, cells: Default::default(), big: vec![] };
+        let mut g = Ground { tris: vec![], x0, z0, end: (x1, z1), cell, cells: Default::default(), big: vec![] };
         for (t, tr) in tris.iter().enumerate() {
             let (ia, ib) = (g.ix(tr.iter().map(|q| q[0]).fold(f64::INFINITY, f64::min)), g.ix(tr.iter().map(|q| q[0]).fold(f64::NEG_INFINITY, f64::max)));
             let (ja, jb) = (g.iz(tr.iter().map(|q| q[2]).fold(f64::INFINITY, f64::min)), g.iz(tr.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max)));
@@ -144,7 +146,10 @@ impl Car {
     pub fn new(scene: &Scene, eye: V3, heading: f64) -> Car {
         let ground = Ground::of(scene);
         let g = ground.height(eye[0], eye[1], eye[2]).or_else(|| ground.height(eye[0], eye[1] + 1e5, eye[2]));
-        Car { p: [eye[0], g.unwrap_or(eye[1] - EYE), eye[2]], heading, v: 0.0, steer: 0.0, throttle: 0.0, held: [0.0; PEDALS], ground }
+        // (no ground under the eye, the scene seen from outside: the car starts in the middle of the ground)
+        let (x, z) = if g.is_some() || ground.is_empty() { (eye[0], eye[2]) } else { ((ground.x0 + ground.end.0) / 2.0, (ground.z0 + ground.end.1) / 2.0) };
+        let g = g.or_else(|| ground.height(x, 1e9, z));
+        Car { p: [x, g.unwrap_or(eye[1] - EYE), z], heading, v: 0.0, steer: 0.0, throttle: 0.0, held: [0.0; PEDALS], ground }
     }
     pub fn has_ground(&self) -> bool {
         !self.ground.is_empty()
@@ -302,6 +307,13 @@ mod tests {
             c.step(1.0 / 30.0);
         }
         assert_eq!(c.v, 0.0);
+    }
+
+    #[test]
+    fn from_outside_the_car_starts_in_the_middle_of_the_ground() {
+        let s = slope();
+        let c = Car::new(&s, [500.0, 80.0, 500.0], 0.0);
+        assert!(c.p[0].abs() < 1e-9 && c.p[2].abs() < 1e-9 && c.p[1].abs() < 1e-9, "{:?}", c.p);
     }
 
     #[test]
