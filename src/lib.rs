@@ -3,6 +3,8 @@
 pub mod app;
 pub mod car;
 pub mod edit;
+#[allow(dead_code)]
+pub mod galaxy;
 pub mod help;
 #[allow(dead_code)]
 pub mod kernel;

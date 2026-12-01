@@ -111,9 +111,12 @@ pub struct SkyPoint {
 #[derive(Clone, Debug)]
 pub struct Sky {
     pub points: Vec<SkyPoint>,
+    /// the star map's file as it was read: a window draws more of it (galaxies from their recipes, black holes, planets, the
+    /// glow of the stars, the Milky Way's cloud) than these points
     pub eye: V3,
     pub yaw: f64,
     pub pitch: f64,
+    pub raw: std::sync::Arc<Json>,
 }
 
 #[derive(Clone, Debug)]
@@ -373,7 +376,7 @@ pub(crate) fn load_sky(s: &Json, palette: &[Material]) -> Sky {
     }
     points.extend(pts.into_iter().map(|p| p.0));
     // spider's start yaw / pitch are a lookFrom's (pitch > 0 looks down); here pitch > 0 looks up
-    Sky { points, eye, yaw: start.get("yaw").f(0.0) * DEG, pitch: -start.get("pitch").f(0.0) * DEG }
+    Sky { points, eye, yaw: start.get("yaw").f(0.0) * DEG, pitch: -start.get("pitch").f(0.0) * DEG, raw: std::sync::Arc::new(s.clone()) }
 }
 
 #[cfg(test)]
