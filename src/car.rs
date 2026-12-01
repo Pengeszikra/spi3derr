@@ -181,6 +181,10 @@ impl Car {
             }
         }
     }
+    /// A key let go (only a desktop window can tell).
+    pub fn lift(&mut self, k: Pedal) {
+        self.held[k as usize] = 0.0;
+    }
     /// Is anything still happening (the picture needs drawing)?
     pub fn moving(&self) -> bool {
         self.v != 0.0 || self.steer != 0.0 || self.throttle != 0.0 || self.held.iter().any(|h| *h > 0.0)

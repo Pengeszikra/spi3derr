@@ -8,29 +8,7 @@
 // scene: a built-in model (globe, stars), a scene of the model library 3draft-models (bridge, lark-4, UP-Explorer-deployed…,
 // fetched with curl and kept), or a .3draft / .scene.json file. Default: globe.
 // --once (or a pipe): one frame printed, then out. ? in the program: the help.
-mod app;
-mod car;
-mod edit;
-mod help;
-#[allow(dead_code)]
-mod kernel;
-mod library;
-#[allow(dead_code)]
-mod json;
-mod math;
-mod mcp;
-#[allow(dead_code)]
-mod md;
-mod mdprint;
-#[allow(dead_code)]
-mod mesh;
-#[allow(dead_code)]
-mod render;
-mod scene;
-mod store;
-mod story;
-mod term;
-mod view;
+use spi3derr::{app, mcp, mdprint, store, term, view};
 
 use std::io::{IsTerminal, Write};
 use std::sync::mpsc::RecvTimeoutError;

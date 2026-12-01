@@ -289,7 +289,7 @@ impl App {
             return;
         }
         // while the camera moves the picture is drawn once a pixel (twice as many frames); still, twice as fine and averaged
-        let ss = if self.fast { 1 } else { SS };
+        let ss = if self.fast || self.gpu { 1 } else { SS };
         // (in the car the eye is 1.3 m above the road: the near plane must not cut the bonnet's view of the kerb)
         let near = if self.car.is_some() { 0.05 } else { (self.unit * 0.005).max(1e-5) };
         let cam = Camera::new(self.cam.eye, self.cam.yaw, self.cam.pitch, self.cam.fov, w * ss, h * ss, near);
@@ -300,10 +300,27 @@ impl App {
         render::draw_scene(&self.scene, &cam, &self.look(), &mut big);
         let img = render::downsample(&big, ss);
         let fcam = cam.scaled(1.0 / ss as f64);
+        let before = self.gpu.then(|| img.rgb.clone());
         self.frame = Some(Frame { img, cam: fcam, x0 });
         self.overlays();
         let fr = self.frame.as_ref().unwrap();
-        blit(g, &fr.img, x0, 0);
+        match before {
+            None => blit(g, &fr.img, x0, 0),
+            Some(b) => {
+                let mut rgba = vec![0u8; b.len() * 4];
+                for (k, (o, n)) in b.iter().zip(&fr.img.rgb).enumerate() {
+                    if o != n {
+                        rgba[k * 4..k * 4 + 4].copy_from_slice(&[n[0], n[1], n[2], 255]);
+                    }
+                }
+                self.overlay = Some((fr.img.w, fr.img.h, rgba));
+                for y in 0..ph {
+                    for x in 0..pw {
+                        g.set(x0 + x, y, Cell { fg: GROUND, bg: GROUND, ch: '\0', bold: false });
+                    }
+                }
+            }
+        }
     }
 
     fn overlays(&mut self) {

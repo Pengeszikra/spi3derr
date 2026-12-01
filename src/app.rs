@@ -273,6 +273,11 @@ pub struct App {
     /// the MCP link: tool calls from `spi3derr --mcp` (None: the port was taken, or --once)
     pub mcp: Option<Receiver<crate::mcp::Call>>,
     pub mcp_port: u16,
+    /// a desktop window draws the picture itself (spi3desker, on the GPU): the grid leaves the picture's cells empty ('\0'),
+    /// the software frame is still made (once a pixel) for the pointer, and what the overlays drew on it (the cursor, the
+    /// ticks, the tools, the edit mode's points and lines) is kept in `overlay` as RGBA, transparent elsewhere
+    pub gpu: bool,
+    pub overlay: Option<(usize, usize, Vec<u8>)>,
     jobs: Vec<Receiver<Job>>,
 }
 
@@ -346,6 +351,8 @@ impl App {
             car: None,
             mcp: None,
             mcp_port: 0,
+            gpu: false,
+            overlay: None,
             jobs: vec![],
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
@@ -2261,6 +2268,21 @@ impl App {
                 }
             }
             Ev::Mouse { b, x, y, release } => self.mouse_ev(b, x.saturating_sub(1), y.saturating_sub(1), release),
+        }
+    }
+
+    /// A key let go (a desktop window knows it; a terminal never says): the car's pedal lifts at once.
+    pub fn key_up(&mut self, k: Key) {
+        let p = match k {
+            Key::Up | Key::Char('w' | 'W') => Pedal::Gas,
+            Key::Down | Key::Char('s' | 'S') => Pedal::Back,
+            Key::Left | Key::Char('a' | 'A') => Pedal::Left,
+            Key::Right | Key::Char('d' | 'D') => Pedal::Right,
+            Key::Char(' ') => Pedal::Hand,
+            _ => return,
+        };
+        if let Some(c) = self.car.as_mut() {
+            c.lift(p);
         }
     }
 

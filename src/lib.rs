@@ -1,0 +1,25 @@
+// spi3derr as a library: the scene, the renderer, the workshop (App: keys, commands, the MCP) and the terminal's grid, for
+// the programs built on it (spi3desker, the desktop window with GPU rendering). The terminal program is main.rs.
+pub mod app;
+pub mod car;
+pub mod edit;
+pub mod help;
+#[allow(dead_code)]
+pub mod kernel;
+pub mod library;
+#[allow(dead_code)]
+pub mod json;
+pub mod math;
+pub mod mcp;
+#[allow(dead_code)]
+pub mod md;
+pub mod mdprint;
+#[allow(dead_code)]
+pub mod mesh;
+#[allow(dead_code)]
+pub mod render;
+pub mod scene;
+pub mod store;
+pub mod story;
+pub mod term;
+pub mod view;
