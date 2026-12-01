@@ -289,9 +289,24 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
     // faces of one material follow each other: the palette is looked up once per run
     let mut last_mat: Option<(Option<&str>, Option<&str>, ([u8; 3], f64, f64))> = None;
     let (fw, fh) = (w as f64, h as f64);
+    // the scene's size (the outline's depth step), from the objects' spheres gathered on the way (no second pass over the points)
+    let (mut all_lo, mut all_hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for (oi, o) in scene.objects.iter().enumerate() {
         let mut ns = Vec::with_capacity(o.mesh.faces.len());
         if look.hidden.get(oi).copied().unwrap_or(false) {
+            normals.push(ns);
+            continue;
+        }
+        // a big scene in parts (a map in tiles): an object the camera cannot see, or one under half a pixel, is skipped
+        // before any of its points are turned (its faces show no pixel, so nothing needs their normals)
+        let (bc, br) = sphere_of(&o.mesh.positions);
+        if br >= 0.0 {
+            for k in 0..3 {
+                all_lo[k] = all_lo[k].min(bc[k] - br);
+                all_hi[k] = all_hi[k].max(bc[k] + br);
+            }
+        }
+        if !sphere_visible(cam, fw, fh, bc, br) {
             normals.push(ns);
             continue;
         }
@@ -460,7 +475,8 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
         }
     }
     if look.outline {
-        outline(img, &normals, scene.bounds().radius, w, h);
+        let radius = if all_lo[0].is_finite() { len(sub(all_hi, all_lo)) / 2.0 } else { 1.7 };
+        outline(img, &normals, radius, w, h);
     }
 }
 
@@ -470,6 +486,41 @@ thread_local! {
 }
 
 const LIST: usize = 64; // the triangles start here, 80 bytes each
+
+/// The sphere round every point: the middle of the box, out to the farthest corner of the box (quick, a little generous).
+pub fn sphere_of(pos: &[V3]) -> (V3, f64) {
+    if pos.is_empty() {
+        return ([0.0; 3], -1.0);
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in pos {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+    (c, len(sub(hi, c)))
+}
+
+/// Can the camera see any of the sphere? Not when it is wholly behind the near plane, outside one of the picture's four
+/// sides, or under half a pixel across. Conservative: a sphere just off a corner may count as seen, never the other way.
+pub fn sphere_visible(cam: &Camera, w: f64, h: f64, c: V3, r: f64) -> bool {
+    if r < 0.0 {
+        return false;
+    }
+    let v = cam.to_view(c);
+    let (x, y, z) = (v[0], v[1], v[2]);
+    if z < cam.near - r {
+        return false;
+    }
+    // a side plane through the eye: inside while x * k <= z * (w - cx) (right), and so on; its distance is that over |(k, side)|
+    let side = |a: f64, half: f64| (a * cam.k - z * half) / cam.k.hypot(half) > r;
+    if side(x, w - cam.cx) || side(-x, cam.cx) || side(y, cam.cy) || side(-y, h - cam.cy) {
+        return false;
+    }
+    !(z > r && 2.0 * r * cam.k / (z - r) < 0.5)
+}
 
 fn put_tri(mem: &mut [u8], at: usize, t: &Tri, rgba: u32, id: i32) {
     let mut o = at;
@@ -862,6 +913,29 @@ mod tests {
         }
     }
 
+    /// `SPI3DERR_BIG=file.3draft cargo test --release big_scene -- --ignored --nocapture`: a big map in tiles, from the street
+    #[test]
+    #[ignore]
+    fn big_scene() {
+        let Ok(path) = std::env::var("SPI3DERR_BIG") else { return };
+        let t = std::time::Instant::now();
+        let s = Scene::load(&path).unwrap();
+        let faces: usize = s.objects.iter().map(|o| o.mesh.faces.len()).sum();
+        println!("load {:.0} ms, {} objects, {faces} faces", t.elapsed().as_secs_f64() * 1000.0, s.objects.len());
+        let b = s.bounds();
+        let (w, h) = (320, 200);
+        for (label, eye, yaw, pitch) in [("street", add(b.center, [0.0, 2.0, 0.0]), 0.3, -0.05), ("above", add(b.center, [0.0, b.radius, b.radius]), 0.0, -0.6)] {
+            let cam = Camera::new(eye, yaw, pitch, 60.0 * DEG, w, h, 0.05);
+            let seen = s.objects.iter().filter(|o| { let (c, r) = sphere_of(&o.mesh.positions); sphere_visible(&cam, w as f64, h as f64, c, r) }).count();
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                let mut img = Image::new(w, h, GROUND);
+                draw_scene_with(&s, &cam, &Look { outline: true, ..Default::default() }, &mut img, false);
+            }
+            println!("{label:7} {:7.1} ms a frame, {seen} of {} objects drawn", t.elapsed().as_secs_f64() * 1000.0 / 5.0, s.objects.len());
+        }
+    }
+
     #[test]
     fn near_clipping_keeps_the_floor() {
         // the eye stands on a big floor: the faces cut by the near plane still cover the lower half
@@ -872,5 +946,28 @@ mod tests {
         draw_scene(&s, &cam, &Look::default(), &mut img);
         assert_eq!(img.at(20, 38).0, 0);
         assert_eq!(img.at(20, 2).0, -1);
+    }
+    #[test]
+    fn sphere_visible_skips_what_is_behind_aside_or_tiny() {
+        let cam = Camera::new([0.0, 0.0, 10.0], 0.0, 0.0, 60.0 * DEG, 200, 100, 0.05);
+        let ahead = add(cam.eye, mul(cam.f, 5.0));
+        assert!(sphere_visible(&cam, 200.0, 100.0, ahead, 1.0), "ahead");
+        assert!(!sphere_visible(&cam, 200.0, 100.0, sub(cam.eye, mul(cam.f, 5.0)), 1.0), "behind");
+        assert!(!sphere_visible(&cam, 200.0, 100.0, add(ahead, mul(cam.r, 200.0)), 1.0), "far to the right");
+        assert!(!sphere_visible(&cam, 200.0, 100.0, add(cam.eye, mul(cam.f, 1e6)), 0.01), "a speck");
+        assert!(sphere_visible(&cam, 200.0, 100.0, add(cam.eye, mul(cam.f, 1e6)), 1e5), "far but big");
+        // culling changes nothing on the picture: a row of boxes, half of them off to the side
+        let mut s = Scene::empty("row");
+        for i in 0..20 {
+            let m = crate::mesh::Mesh::cube([1.0, 1.0, 1.0], [i as f64 * 3.0 - 30.0, 0.0, 0.0], "", "#c08040");
+            s.objects.push(crate::scene::Object::new(&format!("b{i}"), m));
+        }
+        let cam = Camera::new([0.0, 0.0, 12.0], 0.0, 0.0, 50.0 * DEG, 80, 60, 0.05);
+        let mut img = Image::new(80, 60, [0, 0, 0]);
+        draw_scene_with(&s, &cam, &Look::default(), &mut img, false);
+        let seen: std::collections::HashSet<i32> = img.obj.iter().copied().filter(|&o| o >= 0).collect();
+        let culled: Vec<usize> = (0..20).filter(|&i| !sphere_visible(&cam, 80.0, 60.0, sphere_of(&s.objects[i].mesh.positions).0, sphere_of(&s.objects[i].mesh.positions).1)).collect();
+        assert!(!culled.is_empty(), "some boxes are off the picture");
+        assert!(culled.iter().all(|i| !seen.contains(&(*i as i32))), "none of the skipped ones would have shown");
     }
 }
