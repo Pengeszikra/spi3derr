@@ -2,7 +2,7 @@
 
 | Key | Action |
 |---|---|
-| W A S D R F | Fly forward, left, back, right, up, down; every press is one speed level, and as in Spider Paint each level is faster than the last: 1, 2.7, 5.6, 9.9 … × the step (one twentieth of the scene) a second, the same sideways as forward |
+| W A S D R F | Fly forward, left, back, right, up, down; every press is one speed level, and as in Spider Paint each level is faster than the last: 1, 2.7, 5.6, 9.9 … × the step (one twentieth of the scene) a second, the same sideways as forward. A **map scene** (the file says `unit: "m"`, or its metadata `units: metres`: every `/area`) reads its speed in **km/h** and the target's distance in **m / km** |
 | Space | Speed zero |
 | Arrow keys | Turn the view 5° (Shift: 1°); a drag with the mouse does the same |
 | PgUp / PgDn, the wheel | Move towards / away from what is under the cross |

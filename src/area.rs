@@ -849,6 +849,7 @@ pub fn make(r: &Req, osm: &Json, dem: Option<&Dem>, retrieved: &str) -> Scene {
         meta.push(("terrainSource", Json::str_of("https://registry.opendata.aws/copernicus-dem/")));
     }
     s.metadata = Some(Json::obj_from(meta));
+    s.unit = Some("m".into()); // (a map scene: speeds in km/h, distances in m / km)
     s
 }
 

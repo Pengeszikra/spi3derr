@@ -141,6 +141,29 @@ fn fit(s: &str, n: usize) -> String {
     }
 }
 
+/// A speed (m/s) in km/h: "4.3 km/h", "54 km/h" (the sign kept).
+pub fn kmh(v: f64) -> String {
+    let k = v * 3.6;
+    if k.abs() < 10.0 {
+        format!("{k:.1} km/h")
+    } else {
+        format!("{k:.0} km/h")
+    }
+}
+
+/// A distance in metres as it reads best: "7.5 m", "380 m", "2.35 km".
+pub fn metres(d: f64) -> String {
+    if d < 10.0 {
+        format!("{d:.1} m")
+    } else if d < 1000.0 {
+        format!("{d:.0} m")
+    } else if d < 10000.0 {
+        format!("{:.2} km", d / 1000.0)
+    } else {
+        format!("{:.1} km", d / 1000.0)
+    }
+}
+
 fn short(v: f64) -> String {
     let a = v.abs();
     if a >= 1e9 {
@@ -685,13 +708,17 @@ impl App {
         } else {
             let v = self.flight();
             let vlen = len(v);
-            let mut s = format!("{} u/s · |v| {} u/s", short(v[2]), short(vlen));
+            // (a map scene, in metres: km/h and m / km)
+            let map = self.scene.metric();
+            let speed = |x: f64| if map { kmh(x) } else { format!("{} u/s", short(x)) };
+            let dist = |x: f64| if map { metres(x) } else { short(x) };
+            let mut s = format!("{} · |v| {}", speed(v[2]), speed(vlen));
             if let Some(t) = self.target {
                 if let Some(p) = self.tgt_pos(t) {
                     let d = len(sub(p, self.cam.eye)).max(1e-12);
                     let l = self.levels();
                     let om = (crate::app::pace(l[0]).powi(2) + crate::app::pace(l[1]).powi(2)).sqrt() * crate::app::SWING / DEG;
-                    s += &format!(" · ω {om:.0}°/s {} · ◎ {} · wasdrf orbit · Tab next · Esc free", short(d), self.tgt_name(t));
+                    s += &format!(" · ω {om:.0}°/s {} · ◎ {} · wasdrf orbit · Tab next · Esc free", dist(d), self.tgt_name(t));
                 }
             } else {
                 s += " · T target · Tab next · wasdrf fly · Space stop";

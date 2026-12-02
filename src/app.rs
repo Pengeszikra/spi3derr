@@ -3413,6 +3413,33 @@ mod tests {
     }
 
     #[test]
+    fn a_map_scene_reads_in_km_h_and_metres() {
+        let mut a = app("globe");
+        a.target = None;
+        a.vel = [0.0; 3];
+        a.key(Key::Char('w'));
+        let plain = crate::view::lines_of(&a.draw(140, 30)).join("\n");
+        assert!(plain.contains("u/s") && !plain.contains("km/h"), "{plain}");
+        // the same scene saying it is in metres (an /area or OpenStreetMap scene)
+        let mut j = a.scene.to_json();
+        if let crate::json::Json::Obj(kv) = &mut j {
+            kv.push(("unit".into(), crate::json::Json::str_of("m")));
+        }
+        let s = Scene::from_json(&j, "map.3draft").unwrap();
+        assert!(s.metric());
+        assert!(crate::json::stringify(&s.to_json(), false).contains("\"unit\":\"m\""), "the unit is saved back");
+        a.scene = s;
+        let map = crate::view::lines_of(&a.draw(140, 30)).join("\n");
+        assert!(map.contains("km/h") && !map.contains("u/s"), "{map}");
+        assert_eq!(crate::view::kmh(15.0), "54 km/h");
+        assert_eq!(crate::view::metres(2350.0), "2.35 km");
+        assert_eq!(crate::view::metres(380.4), "380 m");
+        let mut m = Scene::empty("x");
+        m.metadata = Some(crate::json::parse(r#"{"units":"metres"}"#).unwrap());
+        assert!(m.metric(), "metadata.units metres (as /area writes it) is a map scene too");
+    }
+
+    #[test]
     fn the_flight_speeds_are_spider_paints() {
         let mut a = app("globe");
         a.target = None;
