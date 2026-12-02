@@ -212,26 +212,31 @@ impl App {
             self.bottom_line(&mut g);
             return g;
         }
+        // the status line on top (over the picture's first row), the bottom line (over its last) only while it has something
+        // to show
         let sw = self.store_width(cols);
-        let ph = if self.zen { rows - 1 } else { rows - 2 };
+        let ph = self.picture_rows(rows);
         let pw = cols - sw;
+        self.pic_rect = (sw, 0, pw, ph);
         self.picture(&mut g, sw, pw, ph);
         if self.palette_open {
             self.palette_panel(&mut g, sw, pw, ph);
         }
         if sw > 0 {
-            self.store_pane(&mut g, sw, rows - 1);
+            self.store_pane(&mut g, sw, ph - usize::from(self.bottom_shown()));
         }
         if self.player.is_some() {
             self.captions(&mut g, sw, pw, ph);
         }
         if !self.zen {
-            self.status_line(&mut g, sw, ph);
+            self.status_line(&mut g, sw, 0);
         }
         if self.picker.is_some() {
             self.picker_panel(&mut g, cols, rows - 1);
         }
-        self.bottom_line(&mut g);
+        if self.bottom_shown() {
+            self.bottom_line(&mut g);
+        }
         g
     }
 

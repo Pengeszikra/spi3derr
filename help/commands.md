@@ -1,7 +1,8 @@
 # Commands (Enter, then /)
 
 **Enter** opens the box on the bottom line. A plain word targets the object (or star) whose name holds it; a text
-starting with **/** is a command. ↑ ↓ in an empty box bring back earlier lines (kept in `~/.spi3derr_history`).
+starting with **/** is a command; a **-** first counts as **/** too (on a Hungarian keyboard / needs Shift+6). The bottom
+line shows only while it is in use (the box, a message, help); the status line stays on top. ↑ ↓ in an empty box bring back earlier lines (kept in `~/.spi3derr_history`).
 
 | Command | Action |
 |---|---|

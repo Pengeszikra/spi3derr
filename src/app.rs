@@ -305,6 +305,9 @@ pub struct App {
     /// Spider Paint's lens (a desktop window): the field of view across the picture's longer side (35° at the start), and
     /// the start view framed as Spider Paint frames it; off: spi3derr's own (across the shorter side, 60°)
     pub sp_lens: bool,
+    /// where the picture is in the cells (x, y, w, h): a window draws its own picture there (the status line lies over its
+    /// top row)
+    pub pic_rect: (usize, usize, usize, usize),
     /// the starship (a star map starts as one; /vehicle starship · none)
     pub ship: Option<Ship>,
     /// the pointer between the cells (a window knows it to the pixel): cells, with a fraction; the picture for the pointer is
@@ -393,6 +396,7 @@ impl App {
             over_frame: None,
             over_buf: None,
             sp_lens: false,
+            pic_rect: (0, 0, 0, 0),
             ship: None,
             fine: None,
             pick_scale: 1,
@@ -463,8 +467,19 @@ impl App {
             return 1.6;
         }
         let sw = self.store_width(c);
-        let ph = if self.zen { r - 1 } else { r - 2 };
+        let ph = self.picture_rows(r);
         (c - sw) as f64 / (ph.max(1) * 2) as f64
+    }
+
+    /// Is the bottom line shown? Only while it has something: the Enter box, a note, the help's keys, the scene list.
+    pub fn bottom_shown(&self) -> bool {
+        self.help_on || self.picker.is_some() || matches!(&self.line, Line::Prompt { .. }) || matches!(&self.line, Line::Note { until, .. } if *until > Instant::now())
+    }
+
+    /// The picture's rows: all of them; the status line lies over its top row, the bottom line (when shown) over its last, so
+    /// the picture keeps its size when a note comes and goes.
+    pub fn picture_rows(&self, rows: usize) -> usize {
+        rows
     }
 
     /// The field of view across the picture's shorter side (`w` × `h`), whichever way the lens is counted.
@@ -1724,6 +1739,10 @@ impl App {
                 let _ = std::fs::write(f, self.hist.join("\n") + "\n");
             }
         }
+        let t = match t.strip_prefix('-') {
+            Some(rest) => format!("/{rest}"),
+            None => t,
+        };
         if t.starts_with('/') {
             self.command(&t);
         } else {
@@ -2514,7 +2533,8 @@ impl App {
                     }
                 }
                 Key::Char(c) => {
-                    text.push(c);
+                    // (on a Hungarian keyboard / is Shift+6: a - at the start counts as /)
+                    text.push(if c == '-' && text.is_empty() { '/' } else { c });
                     *hist = None;
                 }
                 _ => {}
@@ -3300,6 +3320,27 @@ mod tests {
         a.command(&format!("/l {}", p.display()));
         assert_eq!(a.scene.objects.len(), s.objects.len());
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn the_status_line_is_on_top_and_the_bottom_line_only_when_used() {
+        let mut a = app("bridge");
+        let g = a.draw(100, 30);
+        let row = |g: &crate::term::Grid, y: usize| (0..g.w).map(|x| g.cells[y * g.w + x].ch).collect::<String>();
+        assert!(row(&g, 0).contains("u/s"), "{}", row(&g, 0));
+        assert!(!row(&g, 29).contains("Enter: find"), "{}", row(&g, 29));
+        // Enter: the box at the bottom; a - first is a / (Hungarian keyboards)
+        a.key(Key::Enter);
+        a.key(Key::Char('-'));
+        for c in "fog 2k".chars() {
+            a.key(Key::Char(c));
+        }
+        let g = a.draw(100, 30);
+        assert!(row(&g, 29).contains("/fog 2k"), "{}", row(&g, 29));
+        a.key(Key::Enter);
+        assert_eq!(a.scene.fog, 2000.0);
+        a.submit("-fog off".into());
+        assert_eq!(a.scene.fog, 0.0);
     }
 
     #[test]
