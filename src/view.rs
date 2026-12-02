@@ -710,6 +710,10 @@ impl App {
                 let n = g.text(2, y, &shown, TEXT, BOX, w - 3);
                 g.set(2 + n, y, Cell { fg: BOX, bg: [230, 196, 120], ch: ' ', bold: false });
             }
+            _ if self.progress().is_some() => {
+                let st = self.progress().unwrap();
+                g.text(1, y, &crate::progress::line(&st, w - 1), [230, 196, 120], [16, 17, 19], w - 1);
+            }
             Line::Note { text, until } if *until > Instant::now() => {
                 g.text(1, y, text, [210, 206, 170], [16, 17, 19], w - 1);
             }

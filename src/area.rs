@@ -114,20 +114,18 @@ fn side_text(m: f64) -> String {
 // ---- downloads (curl)
 
 fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "120", "-A", UA])
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("curl is needed for /area ({e})"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    let mut all = vec!["-fsSL", "--max-time", "120", "-A", UA];
+    all.extend_from_slice(args);
+    let (ok, out, err) = crate::progress::curl(&all).map_err(|e| format!("curl is needed for /area ({e})"))?;
+    if !ok {
+        return Err(err);
     }
-    Ok(out.stdout)
+    Ok(out)
 }
 
 /// Nominatim: a place → its middle and box [south, north, west, east].
 pub fn nominatim(q: &str) -> Result<(f64, f64, Option<[f64; 4]>), String> {
+    crate::progress::step(format!("Nominatim: where is {q}"));
     let url = format!("https://nominatim.openstreetmap.org/search?format=json&limit=1&q={}", urlencode(q));
     let t = curl(&[&url]).map_err(|e| format!("Nominatim: {e}"))?;
     let j = json::parse(&String::from_utf8_lossy(&t))?;
@@ -151,7 +149,9 @@ pub fn overpass_query(r: &Req) -> String {
 pub fn fetch_osm(r: &Req) -> Result<Json, String> {
     let q = format!("data={}", overpass_query(r));
     let mut err = String::new();
-    for u in OVERPASS {
+    for (i, u) in OVERPASS.iter().enumerate() {
+        let host = u.split('/').nth(2).unwrap_or(u);
+        crate::progress::step(format!("OpenStreetMap: the roads and the buildings ({host}{})", if i > 0 { ", once more" } else { "" }));
         match curl(&["--data-urlencode", &q.replacen("data=", "data=", 1), u]) {
             Ok(t) => {
                 let j = json::parse(&String::from_utf8_lossy(&t)).map_err(|e| format!("Overpass: {e}"))?;
@@ -492,7 +492,9 @@ pub fn dem_tiles(r: &Req) -> Vec<String> {
 /// several tiles: their grids pasted into one (same pixel size within a band of latitude).
 pub fn fetch_dem(r: &Req) -> Result<Dem, String> {
     let mut parts = vec![];
-    for name in dem_tiles(r) {
+    let tiles = dem_tiles(r);
+    for (i, name) in tiles.iter().enumerate() {
+        crate::progress::step(if tiles.len() > 1 { format!("Copernicus DEM: the heights, tile {}/{}", i + 1, tiles.len()) } else { "Copernicus DEM: the heights".to_string() });
         let url = format!("{DEM_BASE}/{name}/{name}.tif");
         // the header and the tile tables come in the first 64 kB: fetched once, the small reads served from it
         let mut head: Option<Vec<u8>> = None;
@@ -877,6 +879,7 @@ pub fn build(r: &Req) -> Result<(Scene, String), String> {
         }
         Err(e) => (None, format!(" (flat: {e})")),
     };
+    crate::progress::step("the model: terrain, roads, buildings");
     let s = make(r, &osm, dem.as_ref(), &today());
     Ok((s, note))
 }

@@ -3,7 +3,8 @@
 import sys
 a = sys.argv[1:]
 url = [x for x in a if x.startswith('http')][-1]
-import os
+import os, time
+time.sleep(float(os.environ.get('FAKE_CURL_SLOW', '0')))  # (the progress test: a slow network)
 d = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..') + '/'
 if 'overpass' in url or 'interpreter' in url:
     sys.stdout.write(open(d + 'osm.json').read()); sys.exit(0)

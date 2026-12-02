@@ -34,17 +34,13 @@ pub fn cache_dir() -> Option<PathBuf> {
     Some(base.join("spi3derr").join("3draft-models"))
 }
 
-/// A URL's text through `curl` (it follows redirects, fails on HTTP errors, gives up after 20 s).
+/// A URL's text through `curl` (it follows redirects, fails on HTTP errors, gives up after 60 s; the bytes count into the progress).
 fn fetch(url: &str) -> Result<String, String> {
-    let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "20", url])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("curl is needed for the model library ({e})"))?;
-    if !out.status.success() {
-        return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    let (ok, out, err) = crate::progress::curl(&["-fsSL", "--max-time", "60", url]).map_err(|e| format!("curl is needed for the model library ({e})"))?;
+    if !ok {
+        return Err(format!("{url}: {err}"));
     }
-    String::from_utf8(out.stdout).map_err(|e| format!("{url}: {e}"))
+    String::from_utf8(out).map_err(|e| format!("{url}: {e}"))
 }
 
 /// The first base that answers.
@@ -104,6 +100,7 @@ pub fn catalogue() -> Result<(Vec<Entry>, &'static str), String> {
         let t = std::fs::read_to_string(d.join("index.json")).map_err(|e| format!("{}: {e}", d.display()))?;
         return Ok((parse_index(&t)?, "local"));
     }
+    crate::progress::step("3draft-models: the catalogue");
     match fetch_any("index.json").and_then(|t| parse_index(&t).map(|l| (l, t))) {
         Ok((l, t)) => {
             keep("index.json", &t);
@@ -142,6 +139,8 @@ pub fn model_text(e: &Entry) -> Result<String, String> {
             return Ok(t);
         }
     }
+    crate::progress::step(format!("3draft-models: {file}"));
+    crate::progress::expect(e.bytes);
     match fetch_any(file) {
         Ok(t) => {
             keep(file, &t);

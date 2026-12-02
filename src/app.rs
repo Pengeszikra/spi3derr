@@ -315,7 +315,9 @@ pub struct App {
     pub fine: Option<(f64, f64)>,
     pub pick_scale: usize,
     drag_fine: Option<(f64, f64)>,
-    jobs: Vec<Receiver<Job>>,
+    /// the background jobs, each with how far it is (the bottom line shows it)
+    jobs: Vec<(Receiver<Job>, crate::progress::Shared)>,
+    job_tick: u64,
 }
 
 pub fn fold(s: &str) -> String {
@@ -402,6 +404,7 @@ impl App {
             pick_scale: 1,
             drag_fine: None,
             jobs: vec![],
+            job_tick: 0,
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         if let Some(e) = a.scene.edges {
@@ -473,7 +476,7 @@ impl App {
 
     /// Is the bottom line shown? Only while it has something: the Enter box, a note, the help's keys, the scene list.
     pub fn bottom_shown(&self) -> bool {
-        self.help_on || self.picker.is_some() || matches!(&self.line, Line::Prompt { .. }) || matches!(&self.line, Line::Note { until, .. } if *until > Instant::now())
+        self.help_on || self.picker.is_some() || !self.jobs.is_empty() || matches!(&self.line, Line::Prompt { .. }) || matches!(&self.line, Line::Note { until, .. } if *until > Instant::now())
     }
 
     /// The picture's rows: all of them; the status line lies over its top row, the bottom line (when shown) over its last, so
@@ -1782,7 +1785,7 @@ impl App {
     fn want_library(&mut self) {
         if self.library.is_none() && !self.library_state.ends_with('…') {
             self.library_state = "the model library: loading…".into();
-            self.spawn(|| Job::Catalogue(library::catalogue()));
+            self.spawn("the model library", || Job::Catalogue(library::catalogue()));
         }
     }
 
@@ -1791,8 +1794,7 @@ impl App {
         let name = self.store.get(&id).map(|i| i.name.clone()).unwrap_or_default();
         if let Some(e) = self.store.library_entry(&id).cloned() {
             if library::cached_text(&e).is_none() {
-                self.note(format!("fetching {}…", e.label));
-                self.spawn(move || Job::Fetched { id, result: library::model_text(&e).map(|_| ()) });
+                self.spawn(format!("fetching {}", e.label), move || Job::Fetched { id, result: library::model_text(&e).map(|_| ()) });
                 return;
             }
         }
@@ -1801,12 +1803,27 @@ impl App {
         self.note(format!("M puts down {name} (the store stays open; 7 goes back to it)"));
     }
 
-    fn spawn(&mut self, f: impl FnOnce() -> Job + Send + 'static) {
+    fn spawn(&mut self, what: impl Into<String>, f: impl FnOnce() -> Job + Send + 'static) {
         let (tx, rx) = std::sync::mpsc::channel();
+        let p = crate::progress::new(what);
+        let q = p.clone();
         std::thread::spawn(move || {
+            crate::progress::attach(q);
             let _ = tx.send(f());
         });
-        self.jobs.push(rx);
+        self.jobs.push((rx, p));
+        self.dirty = true;
+    }
+
+    /// The job the bottom line shows: the newest, unless a note came after it started.
+    pub fn progress(&self) -> Option<crate::progress::State> {
+        let s = self.jobs.last()?.1.lock().ok()?.clone();
+        if let Line::Note { until, .. } = &self.line {
+            if *until > Instant::now() && *until > s.since + std::time::Duration::from_millis(4500) {
+                return None;
+            }
+        }
+        Some(s)
     }
 
     /// Something is on its way (the main loop then wakes up often).
@@ -1831,9 +1848,8 @@ impl App {
 
     /// A scene by name that is not a built-in one: the library's (exact, then part of a name), else part of a built-in name.
     fn load_named(&mut self, name: String, merge: bool) {
-        self.note(format!("loading {name}…"));
         let known = self.library.clone();
-        self.spawn(move || {
+        self.spawn(format!("loading {name}"), move || {
             let result = (|| {
                 let list = match known {
                     Some(l) => l,
@@ -1864,8 +1880,7 @@ impl App {
             }
             return;
         }
-        self.note(format!("loading {}…", e.label));
-        self.spawn(move || Job::Scene { merge, result: library_scene(&e) });
+        self.spawn(format!("loading {}", e.label), move || Job::Scene { merge, result: library_scene(&e) });
     }
 
     fn take_scene(&mut self, s: Scene, merge: bool) {
@@ -1901,7 +1916,7 @@ impl App {
         let mut done = vec![];
         let mut i = 0;
         while i < self.jobs.len() {
-            match self.jobs[i].try_recv() {
+            match self.jobs[i].0.try_recv() {
                 Ok(j) => {
                     done.push(j);
                     self.jobs.remove(i);
@@ -1910,6 +1925,14 @@ impl App {
                     self.jobs.remove(i);
                 }
                 Err(TryRecvError::Empty) => i += 1,
+            }
+        }
+        // the turning mark and the bytes: about 8 times a second
+        if let Some(st) = self.jobs.last().and_then(|j| j.1.lock().ok().map(|s| s.clone())) {
+            let tick = (st.since.elapsed().as_millis() / 125) as u64 ^ st.done.rotate_left(24) ^ (st.step.len() as u64).rotate_left(48);
+            if tick != self.job_tick {
+                self.job_tick = tick;
+                self.dirty = true;
             }
         }
         for j in done {
@@ -2251,8 +2274,7 @@ impl App {
                     return self.note("/area 47.6475 19.002 3km · /area Pomáz 2km · /area south west north east (at most 8 km a side; OpenStreetMap + Copernicus DEM)");
                 }
                 let words = arg.trim().to_string();
-                self.note(format!("/area {words}: fetching the roads and the buildings (OpenStreetMap) and the heights (Copernicus DEM)…"));
-                self.spawn(move || Job::Area(crate::area::parse(&words, &crate::area::nominatim).and_then(|r| crate::area::build(&r))));
+                self.spawn(format!("/area {words}"), move || Job::Area(crate::area::parse(&words, &crate::area::nominatim).and_then(|r| crate::area::build(&r))));
             }
             "vehicle" => match arg.trim() {
                 "starship" | "ship" => {
@@ -3341,6 +3363,32 @@ mod tests {
         assert_eq!(a.scene.fog, 2000.0);
         a.submit("-fog off".into());
         assert_eq!(a.scene.fog, 0.0);
+    }
+
+    /// The bottom line while /area works: PATH=testdata/area/fake-curl:$PATH FAKE_CURL_SLOW=0.4 cargo test progress_of -- --ignored
+    #[test]
+    #[ignore]
+    fn progress_of_a_slow_area_on_the_bottom_line() {
+        let mut a = app("bridge");
+        a.submit("/area 47.99 19.01 600m".into());
+        let row = |g: &crate::term::Grid, y: usize| (0..g.w).map(|x| g.cells[y * g.w + x].ch).collect::<String>();
+        let mut seen = vec![];
+        for _ in 0..200 {
+            a.poll();
+            let g = a.draw(120, 20);
+            let r = row(&g, 19).trim().to_string();
+            if seen.last() != Some(&r) {
+                println!("{r}");
+                seen.push(r);
+            }
+            if a.jobs.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(seen.iter().any(|r| r.contains("/area 47.99 19.01 600m · OpenStreetMap")), "{seen:?}");
+        assert!(seen.iter().any(|r| r.contains("Copernicus DEM")), "{seen:?}");
+        assert!(seen.last().unwrap().contains("buildings"), "{seen:?}");
     }
 
     #[test]

@@ -40,7 +40,10 @@ fn main() {
         }
     }
     let scene_arg = args.iter().enumerate().find(|(i, a)| !a.starts_with("--") && !skip.contains(i)).map(|(_, a)| a.clone()).unwrap_or_else(|| "globe".into());
-    let scene = match app::load_scene(&scene_arg) {
+    let scene = match {
+        let a = scene_arg.clone();
+        spi3derr::progress::blocking(format!("loading {scene_arg}"), move || app::load_scene(&a))
+    } {
         Ok(s) => s,
         Err(e) => {
             eprintln!("spi3derr: {e}");
