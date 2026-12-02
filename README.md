@@ -48,6 +48,9 @@ spi3derr open in your terminal, live (or a scene of its own when none is open). 
 `claude mcp add spi3derr -- spi3derr --mcp`. Tools: `state`, `command` (any slash command), `add_box`, `add_mesh`,
 `transform`, `recolor`, `remove`, `camera`, `air`, `render` (a PNG), `save`. See `?` → MCP.
 
+**A real place as a model.** `/area Pomáz 2km` (or a latitude and longitude, or a box): the terrain from the Copernicus
+DEM, the roads and the buildings from OpenStreetMap, without AI, the same every time. The metadata names the sources.
+
 **Drive, fog, sky.** `/drive-car` (arrows, Space, Esc), `/fog 2k`, `/bg dusk`.
 
 **Also:** markdown in colour (`spi3derr --md README.md`), one frame to stdout (`--once --cols 120 --rows 40`), star maps

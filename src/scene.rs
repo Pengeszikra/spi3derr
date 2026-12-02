@@ -141,6 +141,8 @@ pub struct Scene {
     /// `dist` round `center`, `yaw` / `pitch` as spider-paint counts them), when the file has them
     pub edges: Option<bool>,
     pub cam: Option<SceneCam>,
+    /// the file's `metadata` (where its data came from, its licence: an /area scene names OpenStreetMap and Copernicus), kept
+    pub metadata: Option<Json>,
     /// a story (a Spider Build file): the scene is its moment; the player is in app.rs
     pub story: Option<std::sync::Arc<crate::story::Story>>,
 }
@@ -168,7 +170,7 @@ impl SceneCam {
 
 impl Scene {
     pub fn empty(name: &str) -> Scene {
-        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None, light: true, glow: false, background: None, fog: 0.0, edges: None, cam: None, story: None }
+        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None, light: true, glow: false, background: None, fog: 0.0, edges: None, cam: None, metadata: None, story: None }
     }
     pub fn material(&self, name: &str) -> Option<&Material> {
         self.palette.iter().find(|m| m.name == name)
@@ -245,7 +247,7 @@ impl Scene {
             _ => None,
         };
         if starship {
-            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow, background, fog, edges, cam, story: None });
+            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow, background, fog, edges, cam, metadata: match s.get("metadata") { m @ Json::Obj(_) => Some(m.clone()), _ => None }, story: None });
         }
         let mut protos: HashMap<String, Mesh> = HashMap::new();
         for (k, p) in s.get("prototypes").obj() {
@@ -268,7 +270,7 @@ impl Scene {
             let name = o.get("name").str().map(String::from).unwrap_or_else(|| format!("object {}", n + 1));
             objects.push(Object { name, mesh, extra, ghost: false, emit_k: 1.0 });
         }
-        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()), light, glow, background, fog, edges, cam, story: None })
+        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()), light, glow, background, fog, edges, cam, metadata: match s.get("metadata") { m @ Json::Obj(_) => Some(m.clone()), _ => None }, story: None })
     }
 
     pub fn load(path: &str) -> Result<Scene, String> {
@@ -317,7 +319,11 @@ impl Scene {
             }
             view.push(("cam".to_string(), Json::obj_from(kv)));
         }
-        Json::obj_from(vec![("format", Json::str_of("3draft-scene")), ("version", Json::Num(1.0)), ("name", Json::str_of(&self.name)), ("view", Json::Obj(view)), ("palette", palette), ("objects", objects)])
+        let mut top = vec![("format", Json::str_of("3draft-scene")), ("version", Json::Num(1.0)), ("name", Json::str_of(&self.name)), ("view", Json::Obj(view)), ("palette", palette), ("objects", objects)];
+        if let Some(m) = &self.metadata {
+            top.push(("metadata", m.clone()));
+        }
+        Json::obj_from(top)
     }
 
     pub fn save(&self, path: &str) -> Result<usize, String> {

@@ -382,7 +382,7 @@ pub fn tools() -> Json {
     let v3 = r#"{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}"#;
     Json::Arr(vec![
         tool("state", "What is in the scene: its objects (name, faces, centre, size), bounds, the camera, the view (light, fog, background), the materials, the car when driving.", "{}", &[]),
-        tool("command", "Run any spi3derr slash command, as the person would type it after Enter: /l name (a scene of the model library or a file), /merge, /new, /fit, /view front|top|iso, /mat, /fov, /outline, /drive-car, /fog 2k, /bg dusk, /w file, /help word. Answers with what the program said.", r#"{"text":{"type":"string","description":"e.g. /l bridge"}}"#, &["text"]),
+        tool("command", "Run any spi3derr slash command, as the person would type it after Enter: /l name (a scene of the model library or a file), /merge, /new, /fit, /view front|top|iso, /mat, /fov, /outline, /drive-car, /fog 2k, /bg dusk, /w file, /help word; /area 47.6475 19.002 3km or /area Pomáz 2km makes a real place into a model (terrain, roads, buildings from OpenStreetMap and Copernicus DEM; it takes a while: call state until busy is false). Answers with what the program said.", r#"{"text":{"type":"string","description":"e.g. /l bridge"}}"#, &["text"]),
         tool("add_box", "Add a box (metres). foot: the middle of its bottom (default [0,0,0], standing on the ground); or center.", &format!(r##"{{"name":{{"type":"string"}},"size":{v3},"foot":{v3},"center":{v3},"color":{{"type":"string","description":"#rrggbb"}},"mat":{{"type":"string","description":"a palette material (state lists them)"}}}}"##), &["size"]),
         tool("add_mesh", "Add an object from points and faces (each face a convex polygon, counter-clockwise seen from outside).", r##"{"name":{"type":"string"},"positions":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"faces":{"type":"array","description":"[[i,j,k…]…] or [{\"v\":[…],\"color\":\"#rrggbb\"}…]"},"color":{"type":"string"},"mat":{"type":"string"}}"##, &["positions", "faces"]),
         tool("transform", "Change an object: scale (a number or [x,y,z], from its foot), rotate_y (degrees round its centre), move ([dx,dy,dz]), foot_to (put its foot there). In that order.", &format!(r#"{{"name":{{"type":"string"}},"scale":{{}},"rotate_y":{{"type":"number"}},"move":{v3},"foot_to":{v3}}}"#), &["name"]),
@@ -455,7 +455,7 @@ pub fn serve(scene_arg: Option<String>) -> i32 {
                         let a = alone.get_or_insert_with(|| headless(scene_arg.as_deref()));
                         let r = answer(a, &call, false);
                         // a scene of the model library comes on another thread: wait for it (a little)
-                        for _ in 0..600 {
+                        for _ in 0..3600 {
                             if !a.busy() {
                                 break;
                             }

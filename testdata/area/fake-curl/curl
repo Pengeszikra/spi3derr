@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+# a stand-in for curl in the /area test: Overpass → testdata osm.json, the DEM URL with -r → bytes of testdata dem.tif
+import sys
+a = sys.argv[1:]
+url = [x for x in a if x.startswith('http')][-1]
+import os
+d = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..') + '/'
+if 'overpass' in url or 'interpreter' in url:
+    sys.stdout.write(open(d + 'osm.json').read()); sys.exit(0)
+if 'N47_00_E019' in url:
+    data = open(d + 'dem.tif', 'rb').read()
+    lo, hi = map(int, a[a.index('-r') + 1].split('-'))
+    sys.stdout.buffer.write(data[lo:hi + 1]); sys.exit(0)
+sys.stderr.write('curl: (22) The requested URL returned error: 404\n'); sys.exit(22)

@@ -209,6 +209,8 @@ pub enum Job {
     /// a library model of the store fetched (its id): then it is the brush
     Fetched { id: String, result: Result<(), String> },
     Scene { merge: bool, result: Result<Scene, String> },
+    /// /area: a piece of the world made into a model (and what to say about it)
+    Area(Result<(Scene, String), String>),
 }
 
 /// The picture as last drawn: what the pointer finds.
@@ -1907,6 +1909,13 @@ impl App {
                 Job::Fetched { result: Err(e), .. } => self.note(e),
                 Job::Scene { merge, result: Ok(s) } => self.take_scene(s, merge),
                 Job::Scene { result: Err(e), .. } => self.note(e),
+                Job::Area(Ok((s, said))) => {
+                    let m = s.metadata.clone().unwrap_or(crate::json::Json::Null);
+                    let (b, r) = (m.get("buildings").f(0.0), m.get("roads").f(0.0));
+                    self.take_scene(s, false);
+                    self.note(format!("/area: {b:.0} buildings, {r:.0} roads{said} · © OpenStreetMap, Copernicus DEM · /w name.3draft saves it · /drive-car"));
+                }
+                Job::Area(Err(e)) => self.note(format!("/area: {e}")),
             }
         }
     }
@@ -2217,6 +2226,14 @@ impl App {
                 } else {
                     self.note("MCP: not listening here")
                 }
+            }
+            "area" => {
+                if arg.trim().is_empty() {
+                    return self.note("/area 47.6475 19.002 3km · /area Pomáz 2km · /area south west north east (at most 8 km a side; OpenStreetMap + Copernicus DEM)");
+                }
+                let words = arg.trim().to_string();
+                self.note(format!("/area {words}: fetching the roads and the buildings (OpenStreetMap) and the heights (Copernicus DEM)…"));
+                self.spawn(move || Job::Area(crate::area::parse(&words, &crate::area::nominatim).and_then(|r| crate::area::build(&r))));
             }
             "vehicle" => match arg.trim() {
                 "starship" | "ship" => {
