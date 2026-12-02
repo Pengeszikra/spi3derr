@@ -2014,7 +2014,7 @@ impl App {
                     return crate::import::BROWSE.iter().enumerate().map(|(i, (_, title, about))| Entry { value: title.to_string(), label: about.to_string(), kind: "source".into(), file: Some(format!("src:{i}")), bytes: 0 }).collect();
                 }
                 Browse::Categories { cats, .. } => {
-                    return cats.iter().enumerate().map(|(i, c)| Entry { value: c.name.clone(), label: String::new(), kind: c.count.map(|n| format!("{n} models")).unwrap_or_else(|| "category".into()), file: Some(format!("cat:{i}")), bytes: 0 }).collect();
+                    return cats.iter().enumerate().map(|(i, c)| Entry { value: c.name.clone(), label: String::new(), kind: c.count.map(|n| if n == 1 { "1 model".to_string() } else { format!("{n} models") }).unwrap_or_else(|| "category".into()), file: Some(format!("cat:{i}")), bytes: 0 }).collect();
                 }
                 _ => {}
             }
