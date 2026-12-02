@@ -250,7 +250,10 @@ impl App {
         let y0 = (rows - h) / 2;
         let Some(p) = self.picker.as_mut() else { return };
         g.fill(x0, y0, w, h, PANEL);
-        let title = format!(" {} · {} of {} · type to find · ↑ ↓ PgUp PgDn · Enter {} · Esc", if p.merge { "merge a scene" } else { "load a scene" }, list.len(), total, if p.merge { "adds it" } else { "opens it" });
+        let title = match &p.import {
+            Some(ip) => format!(" import: {} · {} of {} · type to narrow · ↑ ↓ PgUp PgDn · Enter puts it down at the cross · Esc", ip.words, list.len(), total),
+            None => format!(" {} · {} of {} · type to find · ↑ ↓ PgUp PgDn · Enter {} · Esc", if p.merge { "merge a scene" } else { "load a scene" }, list.len(), total, if p.merge { "adds it" } else { "opens it" }),
+        };
         g.text(x0, y0, &fit(&title, w), TEXT, [24, 70, 74], w);
         let find = format!(" find: {}", p.q);
         g.text(x0, y0 + 1, &fit(&find, w), if p.q.is_empty() { DIM } else { TEXT }, PANEL, w);
@@ -281,7 +284,12 @@ impl App {
         if list.is_empty() {
             g.text(x0, y0 + 2, &fit(" nothing found", w), DIM, PANEL, w);
         }
-        let state = if self.library_state.is_empty() { " built-in models".to_string() } else { format!(" built-in models + {}", self.library_state) };
+        let state = match self.picker.as_ref().and_then(|p| p.import.as_ref()) {
+            Some(ip) if !ip.errors.is_empty() => format!(" free models, low-poly first · not reached: {}", ip.errors.iter().map(|(s, e)| format!("{s} ({e})")).collect::<Vec<_>>().join(" · ")),
+            Some(_) => " free models (OmniMod: Kenney + KayKit, 3DAssets.dev, Grab3D), low-poly first · geometry and colours only".to_string(),
+            None if self.library_state.is_empty() => " built-in models".to_string(),
+            None => format!(" built-in models + {}", self.library_state),
+        };
         g.text(x0, y0 + h - 1, &fit(&state, w), DIM, [34, 37, 43], w);
     }
 

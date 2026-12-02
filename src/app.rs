@@ -185,6 +185,16 @@ pub struct Picker {
     pub top: usize,
     /// /merge: the chosen scene's objects are added to this one
     pub merge: bool,
+    /// /import: the list shows what the model libraries found (Enter imports the chosen one)
+    pub import: Option<ImportPick>,
+}
+
+/// What /import found: the hits, the sources that did not answer, the words searched.
+#[derive(Clone, Debug, Default)]
+pub struct ImportPick {
+    pub hits: Vec<crate::import::Hit>,
+    pub errors: Vec<(String, String)>,
+    pub words: String,
 }
 
 /// The story player (a Spider Build file is open): the playhead, play / pause, the speed, the recorded camera.
@@ -211,6 +221,10 @@ pub enum Job {
     Scene { merge: bool, result: Result<Scene, String> },
     /// /area: a piece of the world made into a model (and what to say about it)
     Area(Result<(Scene, String), String>),
+    /// /import words: what the model libraries found
+    ImportFound { words: String, found: crate::import::Found },
+    /// /import: a model (or a molecule) read, to put down at the cross
+    Imported(Result<crate::import::Loaded, String>),
 }
 
 /// The picture as last drawn: what the pointer finds.
@@ -260,6 +274,8 @@ pub struct App {
     pub store_top: usize,
     pub store_del: Option<(String, Instant)>,
     pub brush: Option<String>,
+    /// the model /import put down last: the brush "import:last" (M puts down another), its objects with the foot at the origin
+    pub imported: Option<(Vec<Object>, Vec<Material>, String)>,
     pub preview: Option<(String, Scene)>,
     pub palette_open: bool,
     pub mat: usize,
@@ -364,6 +380,7 @@ impl App {
             store_top: 0,
             store_del: None,
             brush: None,
+            imported: None,
             preview: None,
             palette_open: false,
             mat: 0,
@@ -851,6 +868,10 @@ impl App {
     /// face under it, or in front of the camera over empty space.
     pub fn put_brush(&mut self) {
         let (mut objs, pal) = match &self.brush {
+            Some(id) if id == "import:last" => match &self.imported {
+                Some((o, p, _)) => (o.clone(), p.clone()),
+                None => return self.note("nothing imported yet: /import chair"),
+            },
             Some(id) => match self.store.load(&id.clone()) {
                 Ok(x) => x,
                 Err(e) => return self.note(e),
@@ -867,7 +888,56 @@ impl App {
                 self.scene.palette.push(m);
             }
         }
-        let (at, up) = match self.aim_hit() {
+        let (at, up) = self.drop_point();
+        self.push_undo();
+        let names = self.put_objects(&mut objs, at, up);
+        self.note(format!("put down {} (G moves it, R turns it, U takes it back)", names.join(", ")));
+    }
+
+    /// Objects (their foot at the origin) put down at `at`, their up turned to `up`, with fresh names (a group of them gets a
+    /// fresh group name, its members follow it); they become the selection. Their names.
+    fn put_objects(&mut self, objs: &mut [Object], at: V3, up: V3) -> Vec<String> {
+        let mut names = vec![];
+        let first = self.scene.objects.len();
+        let group_of = |o: &Object| o.extra.iter().find(|(k, _)| k == "group").and_then(|(_, v)| v.str().map(String::from));
+        let mut groups: Vec<(String, String)> = vec![];
+        for o in objs.iter_mut() {
+            o.mesh = edit::place(&o.mesh, at, up);
+            if let Some(g) = group_of(o) {
+                let ng = match groups.iter().find(|(a, _)| a == &g) {
+                    Some((_, b)) => b.clone(),
+                    None => {
+                        let taken = |n: &str| self.scene.objects.iter().any(|x| x.name == n || x.name.starts_with(&format!("{n}.")) || group_of(x).as_deref() == Some(n));
+                        let mut ng = g.clone();
+                        let mut k = 2;
+                        while taken(&ng) {
+                            ng = format!("{g}-{k}");
+                            k += 1;
+                        }
+                        groups.push((g.clone(), ng.clone()));
+                        ng
+                    }
+                };
+                if let Some(rest) = o.name.strip_prefix(&format!("{g}.")) {
+                    o.name = format!("{ng}.{rest}");
+                }
+                for (k, v) in o.extra.iter_mut() {
+                    if k == "group" {
+                        *v = crate::json::Json::str_of(&ng);
+                    }
+                }
+            }
+            o.name = self.scene.fresh_name(&o.name);
+            names.push(o.name.clone());
+            self.scene.objects.push(o.clone());
+        }
+        self.sel = (first..self.scene.objects.len()).collect();
+        names
+    }
+
+    /// Where M would put a thing down: the face under the cross (and its normal), or in front of the camera.
+    fn drop_point(&self) -> (V3, V3) {
+        match self.aim_hit() {
             Some((o, f, p)) if o >= 0 => {
                 let n = self.scene.objects.get(o as usize).and_then(|ob| ob.mesh.faces.get(f as usize).map(|fc| crate::mesh::newell(&ob.mesh.face_points(fc)))).unwrap_or([0.0, 1.0, 0.0]);
                 // (an open shell seen from behind: the side facing the eye)
@@ -876,23 +946,64 @@ impl App {
             }
             _ => {
                 let (x, y) = self.aim_px().unwrap_or((0, 0));
-                let fr = self.frame.as_ref();
-                let ray = fr.map(|f| f.cam.ray(x as f64 + 0.5, y as f64 + 0.5)).unwrap_or(self.cam.f());
+                let ray = self.frame.as_ref().map(|f| f.cam.ray(x as f64 + 0.5, y as f64 + 0.5)).unwrap_or(self.cam.f());
                 let d = self.target.and_then(|t| self.tgt_pos(t)).map(|t| len(sub(t, self.cam.eye))).unwrap_or(self.unit * 40.0);
                 (add(self.cam.eye, mul(ray, d)), [0.0, 1.0, 0.0])
             }
-        };
-        self.push_undo();
-        let mut names = vec![];
-        let first = self.scene.objects.len();
-        for o in objs.iter_mut() {
-            o.mesh = edit::place(&o.mesh, at, up);
-            o.name = self.scene.fresh_name(&o.name);
-            names.push(o.name.clone());
-            self.scene.objects.push(o.clone());
         }
-        self.sel = (first..self.scene.objects.len()).collect();
-        self.note(format!("put down {} (G moves it, R turns it, U takes it back)", names.join(", ")));
+    }
+
+    // ---- /import: free models, model files, molecules (src/import)
+
+    pub fn import_command(&mut self, arg: &str) {
+        let a = crate::import::parse_args(arg);
+        let fetch = crate::import::curl_fetch();
+        if let Some(u) = a.url.clone() {
+            return self.spawn(format!("importing {u}"), move || Job::Imported(crate::import::load(&fetch, &crate::import::Ref::Url(u), 1.0, None)));
+        }
+        if let Some(id) = a.pdb.clone() {
+            return self.spawn(format!("importing pdb:{id}"), move || Job::Imported(crate::import::load(&fetch, &crate::import::Ref::Pdb(id), 1.0, None)));
+        }
+        if a.query.is_empty() {
+            return self.note("/import chair · /import spaceship --max 500 · /import tree --source kaykit (omnimod, kenney, kaykit, 3dassets, grab3d, polyhaven) · /import https://…/model.obj · /import pdb:1BNA");
+        }
+        let words = arg.trim().to_string();
+        self.spawn(format!("/import {words}"), move || Job::ImportFound { found: crate::import::search(&fetch, &a.query, a.max, a.source.as_deref(), 60), words });
+    }
+
+    /// A model read by /import: put down at the cross like the brush (it stands on the face under it), selected; it becomes
+    /// the brush (M puts down another). A molecule is added where it stands (its foot at the origin).
+    pub fn take_import(&mut self, l: crate::import::Loaded) {
+        let palette = l.molecule.as_ref().map(|m| m.palette.clone()).unwrap_or_else(|| l.palette.clone());
+        for m in &palette {
+            if self.scene.material(&m.name).is_none() {
+                self.scene.palette.push(m.clone());
+            }
+        }
+        let base = l.name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' }).collect::<String>();
+        let licence = l.asset.get("license").str().unwrap_or("").to_string();
+        if let Some(m) = &l.molecule {
+            self.push_undo();
+            let first = self.scene.objects.len();
+            let mut objs = crate::import::objects(&l, &base, [0.0; 3], 0.0);
+            for o in objs.iter_mut() {
+                o.name = self.scene.fresh_name(&o.name);
+            }
+            self.scene.objects.extend(objs);
+            self.sel = (first..self.scene.objects.len()).collect();
+            self.dirty = true;
+            return self.note(format!("{}: {} atoms, {} stated + {} inferred bonds · {} · /fit", l.name, m.atoms, m.stated, m.inferred, if m.title.is_empty() { "PDB".into() } else { m.title.clone() }));
+        }
+        let mut objs = crate::import::objects(&l, &base, [0.0; 3], 0.0);
+        self.imported = Some((objs.clone(), palette.clone(), l.name.clone()));
+        let (at, up) = self.drop_point();
+        self.push_undo();
+        let names = self.put_objects(&mut objs, at, up);
+        self.brush = Some("import:last".into());
+        self.dirty = true;
+        let s = &l.stats;
+        let note = l.notes.first().map(|n| format!(" · {n}")).unwrap_or_default();
+        self.note(format!("{}: {} part{}, {} triangles, {:.2} × {:.2} × {:.2} · {licence} · G moves it, M puts down another, U takes it back{note}", names.first().cloned().unwrap_or_default(), s.parts, if s.parts == 1 { "" } else { "s" }, s.triangles, s.size[0], s.size[1], s.size[2]));
     }
 
     /// K: the selection (or the object under the cross) kept in the store.
@@ -1776,7 +1887,7 @@ impl App {
     // ---- the scene list and the model library
 
     pub fn open_picker(&mut self, merge: bool) {
-        self.picker = Some(Picker { q: String::new(), at: 0, top: 0, merge });
+        self.picker = Some(Picker { q: String::new(), at: 0, top: 0, merge, import: None });
         self.want_library();
         self.dirty = true;
     }
@@ -1833,6 +1944,21 @@ impl App {
 
     /// The entries of the list: the built-in models, then the library's.
     pub fn picker_entries(&self) -> Vec<Entry> {
+        if let Some(ip) = self.picker.as_ref().and_then(|p| p.import.as_ref()) {
+            // (the hits as the list's rows: the name, where it is from, its triangles and size; `file` points back at the hit)
+            return ip
+                .hits
+                .iter()
+                .enumerate()
+                .map(|(i, h)| Entry {
+                    value: h.name.clone(),
+                    label: [if h.source == "omnimod" { h.pack.clone() } else { h.source.clone() }, h.category.clone(), h.license.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "),
+                    kind: h.tris.map(|t| format!("{t} tri")).unwrap_or_else(|| "? tri".into()),
+                    file: Some(format!("import:{i}")),
+                    bytes: h.bytes.unwrap_or(0),
+                })
+                .collect();
+        }
         let mut l = builtin_entries();
         if let Some(lib) = &self.library {
             l.extend(lib.iter().cloned());
@@ -1958,6 +2084,16 @@ impl App {
                     self.note(format!("/area: {b:.0} buildings, {r:.0} roads{said} · © OpenStreetMap, Copernicus DEM · /w name.3draft saves it · /drive-car"));
                 }
                 Job::Area(Err(e)) => self.note(format!("/area: {e}")),
+                Job::ImportFound { words, found } => {
+                    if found.hits.is_empty() {
+                        let why = found.errors.iter().map(|(s, e)| format!("{s}: {e}")).collect::<Vec<_>>().join(" · ");
+                        self.note(format!("/import {words}: nothing found{}", if why.is_empty() { " (other or fewer words, --source)".into() } else { format!(" ({why})") }));
+                    } else {
+                        self.picker = Some(Picker { q: String::new(), at: 0, top: 0, merge: false, import: Some(ImportPick { hits: found.hits, errors: found.errors, words }) });
+                    }
+                }
+                Job::Imported(Ok(l)) => self.take_import(l),
+                Job::Imported(Err(e)) => self.note(format!("/import: {e}")),
             }
         }
     }
@@ -1984,8 +2120,16 @@ impl App {
             }
             Key::Enter => {
                 let (at, merge) = (p.at, p.merge);
+                let hits = p.import.as_ref().map(|ip| ip.hits.clone());
                 if let Some(e) = self.picker_list().into_iter().nth(at) {
                     self.picker = None;
+                    if let Some(hits) = hits {
+                        // an /import hit: read it off the drawing thread, then it is put down at the cross
+                        let Some(h) = e.file.as_deref().and_then(|f| f.strip_prefix("import:")).and_then(|i| i.parse::<usize>().ok()).and_then(|i| hits.get(i).cloned()) else { return };
+                        let fetch = crate::import::curl_fetch();
+                        let what = format!("importing {}", h.name);
+                        return self.spawn(what, move || Job::Imported(crate::import::load(&fetch, &crate::import::Ref::Hit(h), 1.0, None)));
+                    }
                     self.load_entry(e, merge);
                 }
             }
@@ -2269,6 +2413,7 @@ impl App {
                     self.note("MCP: not listening here")
                 }
             }
+            "import" | "imp" => self.import_command(&arg),
             "area" => {
                 if arg.trim().is_empty() {
                     return self.note("/area 47.6475 19.002 3km · /area Pomáz 2km · /area south west north east (at most 8 km a side; OpenStreetMap + Copernicus DEM)");
@@ -2952,6 +3097,8 @@ mod tests {
     fn library_fixture() -> std::path::PathBuf {
         let d = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/library"));
         std::env::set_var("SPI3DERR_LIBRARY", &d);
+        // (and /import's sources: testdata/import; nothing goes to the network)
+        std::env::set_var("SPI3DERR_ASSETS_LOCAL", concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/import"));
         d
     }
     fn wait_jobs(a: &mut App) {
@@ -3067,6 +3214,69 @@ mod tests {
         a.command("/l");
         keys(&mut a, "\x1b");
         assert!(a.picker.is_none());
+    }
+
+    #[test]
+    fn import_finds_free_models_puts_one_down_and_m_puts_down_more() {
+        let mut a = app("globe");
+        let before = a.scene.objects.len();
+        a.command("/import chair");
+        wait_jobs(&mut a);
+        let names: Vec<String> = a.picker_list().iter().map(|e| e.value.clone()).collect();
+        assert!(names.contains(&"chair_A".to_string()) && names.contains(&"chair".to_string()), "{names:?}");
+        let screen = crate::view::lines_of(&a.draw(110, 32)).join("\n");
+        assert!(screen.contains("import: chair") && screen.contains("tri") && screen.contains("CC0-1.0"), "the list: {screen}");
+        assert!(screen.contains("3dassets"), "the sources not reached are named");
+        // typing narrows the list; Enter reads the model and puts it down at the cross
+        keys(&mut a, "_a");
+        assert_eq!(a.picker_list().len(), 1);
+        a.key(Key::Enter);
+        wait_jobs(&mut a);
+        assert!(a.picker.is_none());
+        assert_eq!(a.scene.objects.len(), before + 1);
+        let o = a.scene.objects.last().unwrap();
+        assert!(o.name.starts_with("chair_A"));
+        assert_eq!(a.sel, vec![before], "it is the selection (G moves it)");
+        let asset = o.extra.iter().find(|(k, _)| k == "asset").map(|(_, v)| v.clone()).unwrap();
+        assert_eq!(asset.get("license").str(), Some("CC0-1.0"));
+        assert_eq!(a.brush.as_deref(), Some("import:last"));
+        // M: another one
+        a.key(Key::Char('m'));
+        assert_eq!(a.scene.objects.len(), before + 2);
+        assert_ne!(a.scene.objects[before].name, a.scene.objects[before + 1].name);
+        // saved with its source
+        let saved = crate::json::stringify(&a.scene.to_json(), false);
+        assert_eq!(saved.matches("\"asset\"").count(), 2);
+        assert!(saved.contains("kaykit/furniture-bits-1.0/chair_A"));
+        // a model file by its address, a molecule, a search with --max that finds nothing
+        a.command(&format!("/import {}/models/kenney/food-kit/radish.obj", crate::import::OMNIMOD_BASE));
+        wait_jobs(&mut a);
+        assert!(a.scene.objects.last().unwrap().name.starts_with("radish"));
+        let n = a.scene.objects.len();
+        a.command("/import pdb:ETOH");
+        wait_jobs(&mut a);
+        assert_eq!(a.scene.objects.len(), n + 5, "three elements and two kinds of bonds");
+        assert!(a.scene.material("pdb.bond-inferred").is_some());
+        a.command("/import spaceship --max 10 --source omnimod");
+        wait_jobs(&mut a);
+        assert!(a.picker.is_none());
+        let Line::Note { text, .. } = &a.line else { panic!("a note") };
+        assert!(text.contains("nothing found"), "{text}");
+    }
+
+    #[test]
+    fn an_imported_group_keeps_its_members_together_under_a_fresh_name() {
+        let mut a = app("globe");
+        let l = crate::import::load(&crate::import::curl_fetch(), &crate::import::Ref::Id { source: "omnimod".into(), id: "kenney/nature-kit/tree_default".into() }, 1.0, None).unwrap();
+        let many = l.parts.len() > 1;
+        a.take_import(l);
+        a.put_brush();
+        let groups: Vec<String> = a.scene.objects.iter().filter_map(|o| o.extra.iter().find(|(k, _)| k == "group").and_then(|(_, v)| v.str().map(String::from))).collect();
+        if many {
+            let mut g = groups.clone();
+            g.dedup();
+            assert_eq!(g.len(), 2, "two trees, two groups: {groups:?}");
+        }
     }
 
     #[test]

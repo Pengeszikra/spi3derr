@@ -39,6 +39,11 @@ pub fn attach(p: Shared) {
     CUR.with(|c| *c.borrow_mut() = Some(p));
 }
 
+/// This thread's job, to hand to a helper thread (attach it there).
+pub fn current() -> Option<Shared> {
+    CUR.with(|c| c.borrow().clone())
+}
+
 fn with(f: impl FnOnce(&mut State)) {
     CUR.with(|c| {
         if let Some(p) = &*c.borrow() {

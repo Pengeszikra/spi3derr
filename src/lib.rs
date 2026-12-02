@@ -7,6 +7,7 @@ pub mod edit;
 #[allow(dead_code)]
 pub mod galaxy;
 pub mod help;
+pub mod import;
 pub mod inflate;
 #[allow(dead_code)]
 pub mod kernel;

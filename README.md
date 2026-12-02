@@ -46,7 +46,13 @@ keeps models as plain 3Draft files, and shows the library too.
 spi3derr open in your terminal, live (or a scene of its own when none is open). VS Code `.vscode/mcp.json`:
 `{"servers": {"spi3derr": {"type": "stdio", "command": "spi3derr", "args": ["--mcp"]}}}`; Claude Code:
 `claude mcp add spi3derr -- spi3derr --mcp`. Tools: `state`, `command` (any slash command), `add_box`, `add_mesh`,
-`transform`, `recolor`, `remove`, `camera`, `air`, `render` (a PNG), `save`. See `?` → MCP.
+`transform`, `recolor`, `remove`, `camera`, `air`, `render` (a PNG), `save`, `search_assets`, `import_asset`. See `?` → MCP.
+
+**Free models.** `/import chair`, `/import spaceship --max 500`, `/import tree --source kaykit`: the low-poly CC0 models of
+OmniMod (Kenney + KayKit), 3DAssets.dev and Grab3D in the list, Enter puts one down at the cross (M puts down more);
+`/import https://…/model.glb` takes a model file (OBJ + MTL, glTF, GLB, STL, PLY), `/import pdb:1BNA` a molecule from the
+Protein Data Bank. Geometry and colours only (a texture's colours become face colours); each object keeps its source and
+licence. MCP: `search_assets`, `import_asset`.
 
 **A real place as a model.** `/area Pomáz 2km` (or a latitude and longitude, or a box): the terrain from the Copernicus
 DEM, the roads and the buildings from OpenStreetMap, without AI, the same every time. The metadata names the sources.

@@ -1,0 +1,8 @@
+TITLE     ETHANOL
+ATOM      1  C1  ETH A   1       0.000   0.000   0.000  1.00  0.00           C
+ATOM      2  C2  ETH A   1       1.520   0.000   0.000  1.00  0.00           C
+ATOM      3  O   ETH A   1       2.100   1.250   0.000  1.00  0.00           O
+HETATM    4 FE   HEM A   2       3.900   1.250   0.000  1.00  0.00          FE
+HETATM    5  O   HOH A   3       5.000   5.000   5.000  1.00  0.00           O
+CONECT    3    4
+END

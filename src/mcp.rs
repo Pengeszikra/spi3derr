@@ -139,6 +139,14 @@ fn call(a: &mut App, name: &str, args: &Json) -> Result<Vec<Json>, String> {
     let s = |k: &str| args.get(k).str();
     match name {
         "state" => Ok(vec![text(&json::stringify(&state(a), true))]),
+        "search_assets" => {
+            let q = s("query").ok_or("query: what to find, e.g. \"chair\"")?;
+            let limit = args.get("limit").num().map(|x| x as usize).unwrap_or(20).clamp(1, 100);
+            let f = crate::import::search(&crate::import::curl_fetch(), q, args.get("maxTriangles").num().map(|x| x as u64), s("source"), limit);
+            let out = Json::obj_from(vec![("results", Json::Arr(f.hits.iter().map(|h| h.to_json()).collect())), ("errors", Json::Arr(f.errors.iter().map(|(s, e)| Json::obj_from(vec![("source", Json::str_of(s)), ("error", Json::str_of(e))])).collect()))]);
+            Ok(vec![text(&json::stringify(&out, false))])
+        }
+        "import_asset" => import_asset(a, args),
         "command" => {
             let t = s("text").ok_or("text: a slash command, e.g. /l bridge")?;
             let t = if t.starts_with('/') { t.to_string() } else { format!("/{t}") };
@@ -308,6 +316,67 @@ fn add(a: &mut App, name: &str, m: Mesh) -> Result<Vec<Json>, String> {
     Ok(vec![text(&format!("added {n}: centre {:?}, size {:?}", round3(b.center), round3(b.size())))])
 }
 
+/// import_asset: a free model (or a file, a molecule) put down with its foot at `at` (and its copies); the same as /import.
+fn import_asset(a: &mut App, args: &Json) -> Result<Vec<Json>, String> {
+    use crate::import::{self, Ref};
+    let s = |k: &str| args.get(k).str().map(String::from);
+    let fetch = import::curl_fetch();
+    let r = if let Some(p) = s("pdb") {
+        Ref::Pdb(p)
+    } else if let Some(u) = s("url") {
+        Ref::Url(u)
+    } else if let Some(id) = s("id") {
+        Ref::Id { source: s("source").unwrap_or_else(|| "omnimod".into()), id }
+    } else if let Some(q) = s("query") {
+        let f = import::search(&fetch, &q, args.get("max_triangles").num().map(|x| x as u64), s("source").as_deref(), 1);
+        let why = f.errors.iter().map(|(s, e)| format!("{s}: {e}")).collect::<Vec<_>>().join("; ");
+        Ref::Hit(f.hits.into_iter().next().ok_or(format!("nothing found for {q:?}{}", if why.is_empty() { String::new() } else { format!(" ({why})") }))?)
+    } else {
+        return Err("give source + id (from search_assets), query, url or pdb".into());
+    };
+    let scale = args.get("scale").num().filter(|x| *x > 0.0).unwrap_or(1.0);
+    let l = import::load(&fetch, &r, scale, args.get("height").num().filter(|x| *x > 0.0))?;
+    let palette = l.molecule.as_ref().map(|m| m.palette.clone()).unwrap_or_else(|| l.palette.clone());
+    for m in palette {
+        if a.scene.material(&m.name).is_none() {
+            a.scene.palette.push(m);
+        }
+    }
+    let base = s("name").unwrap_or_else(|| l.name.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect());
+    let at = v3(args.get("at")).unwrap_or([0.0; 3]);
+    let mut places = vec![(at, args.get("rotate_y").f(0.0))];
+    for c in args.get("copies").arr().iter().take(2000) {
+        places.push((v3(c.get("at")).unwrap_or(at), c.get("rotate_y").f(0.0)));
+    }
+    a.push_undo();
+    let mut made = vec![];
+    for (k, (p, yaw)) in places.iter().enumerate() {
+        let name = if k == 0 { base.clone() } else { format!("{base}-{}", k + 1) };
+        // (a free group name: the members follow it)
+        let mut g = name.clone();
+        let mut n = 2;
+        while a.scene.objects.iter().any(|o| o.name == g || o.name.starts_with(&format!("{g}."))) {
+            g = format!("{name}-{n}");
+            n += 1;
+        }
+        for mut o in import::objects(&l, &g, *p, *yaw) {
+            o.name = a.scene.fresh_name(&o.name);
+            made.push(o.name.clone());
+            a.scene.objects.push(o);
+        }
+    }
+    a.dirty = true;
+    let info = Json::obj_from(vec![
+        ("objects", Json::Arr(made.iter().take(40).map(|n| Json::str_of(n)).collect())),
+        ("count", Json::Num(made.len() as f64)),
+        ("asset", l.asset.clone()),
+        ("triangles", Json::Num(l.stats.triangles as f64)),
+        ("size", Json::nums(&round3(l.stats.size))),
+        ("notes", Json::Arr(l.notes.iter().map(|n| Json::str_of(n)).collect())),
+    ]);
+    Ok(vec![text(&json::stringify(&info, false))])
+}
+
 fn round3(v: V3) -> [f64; 3] {
     v.map(|c| (c * 1000.0).round() / 1000.0)
 }
@@ -367,7 +436,7 @@ pub fn picture(a: &App, w: usize, h: usize) -> Vec<u8> {
 
 // ---- the stdio server
 
-const INSTRUCTIONS: &str = "spi3derr: a 3D scene in the person's terminal (1 unit = 1 metre, y is up, the ground is y = 0; faces are listed counter-clockwise seen from outside, flat colours or palette materials, no textures). When spi3derr is running in a terminal the tools change what the person sees at once; otherwise they work on a scene in memory: save it, and the person opens it with /l file. Start with state; build with add_box / add_mesh, shape with transform, recolor, remove; look with render (a PNG) and camera; set the air with air (background, fog, light); anything else the program does is a slash command through command (/l bridge, /fit, /view top, /drive-car, /fog 2k, /bg dusk, /w file, /help word).";
+const INSTRUCTIONS: &str = "spi3derr: a 3D scene in the person's terminal (1 unit = 1 metre, y is up, the ground is y = 0; faces are listed counter-clockwise seen from outside, flat colours or palette materials, no textures). When spi3derr is running in a terminal the tools change what the person sees at once; otherwise they work on a scene in memory: save it, and the person opens it with /l file. Start with state; build with add_box / add_mesh, shape with transform, recolor, remove; look with render (a PNG) and camera; set the air with air (background, fog, light); free models (furniture, trees, buildings, vehicles, molecules) with search_assets then import_asset; anything else the program does is a slash command through command (/l bridge, /fit, /view top, /drive-car, /fog 2k, /bg dusk, /w file, /help word).";
 
 fn tool(name: &str, desc: &str, props: &str, required: &[&str]) -> Json {
     let props = json::parse(props).unwrap_or(Json::Obj(vec![]));
@@ -382,7 +451,7 @@ pub fn tools() -> Json {
     let v3 = r#"{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}"#;
     Json::Arr(vec![
         tool("state", "What is in the scene: its objects (name, faces, centre, size), bounds, the camera, the view (light, fog, background), the materials, the car when driving.", "{}", &[]),
-        tool("command", "Run any spi3derr slash command, as the person would type it after Enter: /l name (a scene of the model library or a file), /merge, /new, /fit, /view front|top|iso, /mat, /fov, /outline, /drive-car, /fog 2k, /bg dusk, /w file, /help word; /area 47.6475 19.002 3km or /area Pomáz 2km makes a real place into a model (terrain, roads, buildings from OpenStreetMap and Copernicus DEM; it takes a while: call state until busy is false). Answers with what the program said.", r#"{"text":{"type":"string","description":"e.g. /l bridge"}}"#, &["text"]),
+        tool("command", "Run any spi3derr slash command, as the person would type it after Enter: /l name (a scene of the model library or a file), /merge, /new, /fit, /view front|top|iso, /mat, /fov, /outline, /drive-car, /fog 2k, /bg dusk, /w file, /help word; /import chair (a list of free models: better through search_assets + import_asset) · /area 47.6475 19.002 3km or /area Pomáz 2km makes a real place into a model (terrain, roads, buildings from OpenStreetMap and Copernicus DEM; it takes a while: call state until busy is false). Answers with what the program said.", r#"{"text":{"type":"string","description":"e.g. /l bridge"}}"#, &["text"]),
         tool("add_box", "Add a box (metres). foot: the middle of its bottom (default [0,0,0], standing on the ground); or center.", &format!(r##"{{"name":{{"type":"string"}},"size":{v3},"foot":{v3},"center":{v3},"color":{{"type":"string","description":"#rrggbb"}},"mat":{{"type":"string","description":"a palette material (state lists them)"}}}}"##), &["size"]),
         tool("add_mesh", "Add an object from points and faces (each face a convex polygon, counter-clockwise seen from outside).", r##"{"name":{"type":"string"},"positions":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"faces":{"type":"array","description":"[[i,j,k…]…] or [{\"v\":[…],\"color\":\"#rrggbb\"}…]"},"color":{"type":"string"},"mat":{"type":"string"}}"##, &["positions", "faces"]),
         tool("transform", "Change an object: scale (a number or [x,y,z], from its foot), rotate_y (degrees round its centre), move ([dx,dy,dz]), foot_to (put its foot there). In that order.", &format!(r#"{{"name":{{"type":"string"}},"scale":{{}},"rotate_y":{{"type":"number"}},"move":{v3},"foot_to":{v3}}}"#), &["name"]),
@@ -391,6 +460,8 @@ pub fn tools() -> Json {
         tool("camera", "Place the view: fit (the whole scene), eye [x,y,z], yaw / pitch (degrees; yaw 0 looks along -z, positive turns right), fov, look_at [x,y,z] or look_at_object.", &format!(r#"{{"fit":{{"type":"boolean"}},"eye":{v3},"yaw":{{"type":"number"}},"pitch":{{"type":"number"}},"fov":{{"type":"number"}},"look_at":{v3},"look_at_object":{{"type":"string"}}}}"#), &[]),
         tool("air", "The air: background (#rrggbb, sky, dusk, night, paper, theme; black while the light is off), fog (metres, \"2k\", 0 or \"off\"), light, glow.", r#"{"background":{"type":"string"},"fog":{},"light":{"type":"boolean"},"glow":{"type":"boolean"}}"#, &[]),
         tool("render", "What the camera sees, as a PNG picture (the terminal's renderer, finer).", r#"{"width":{"type":"number"},"height":{"type":"number"}}"#, &[]),
+        tool("search_assets", "Search free, key-free 3D model libraries: omnimod (about 6000 low-poly CC0 Kenney + KayKit models; kenney / kaykit pick one), 3dassets (3DAssets.dev, CC0 GLB), grab3d (Grab3D, CC0 GLB), polyhaven (only with source: polyhaven). Low-poly first; an unknown triangle count is null, never 0. Then import_asset { source, id }.", r#"{"query":{"type":"string"},"maxTriangles":{"type":"integer"},"source":{"type":"string"},"limit":{"type":"integer"}}"#, &["query"]),
+        tool("import_asset", "Put a free model into the scene as ordinary objects (one a part, a group when there are several), its foot at `at`: source + id from search_assets, or query (+ max_triangles: the best match), or url (OBJ + MTL, glTF, GLB, STL, PLY), or pdb (a Protein Data Bank id: real atoms and bonds, 1 unit = 1 nm). Geometry and material colours only; a textured model's faces take the texture's colours. copies: [{at, rotate_y}] puts more of it down. Every object keeps its source and licence (asset).", &format!(r#"{{"source":{{"type":"string"}},"id":{{"type":"string"}},"query":{{"type":"string"}},"max_triangles":{{"type":"integer"}},"url":{{"type":"string"}},"pdb":{{"type":"string"}},"name":{{"type":"string"}},"at":{v3},"rotate_y":{{"type":"number"}},"scale":{{"type":"number"}},"height":{{"type":"number"}},"copies":{{"type":"array","items":{{"type":"object"}}}}}}"#), &[]),
         tool("save", "Save the scene as a .3draft file in spi3derr's folder (/l file opens it).", r#"{"file":{"type":"string"}}"#, &["file"]),
     ])
 }
@@ -571,6 +642,30 @@ mod tests {
         let p = png(2, 1, &[[255, 0, 0], [0, 0, 255]]);
         assert_eq!(&p[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
         assert_eq!(&p[p.len() - 8..p.len() - 4], b"IEND");
+    }
+
+    #[test]
+    fn free_models_through_mcp() {
+        std::env::set_var("SPI3DERR_ASSETS_LOCAL", concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/import"));
+        let mut a = App::new(crate::scene::Scene::empty("t"), crate::store::Store::open(None));
+        let r = call_json(&mut a, "search_assets", r#"{"query":"spaceship","maxTriangles":500,"source":"omnimod"}"#);
+        let t = r.get("content").at(0).get("text").str().unwrap().to_string();
+        let j = json::parse(&t).unwrap();
+        assert_eq!(j.get("results").at(0).get("name").str(), Some("craft_speederA"));
+        let r = call_json(&mut a, "import_asset", r#"{"source":"omnimod","id":"kenney/nature-kit/tree_default","name":"Tree","at":[3,0,4],"copies":[{"at":[6,0,4],"rotate_y":90}]}"#);
+        assert_eq!(r.get("isError").bool(), Some(false), "{r:?}");
+        let names: Vec<&str> = a.scene.objects.iter().map(|o| o.name.as_str()).collect();
+        assert!(names.iter().any(|n| n.starts_with("Tree")) && names.iter().any(|n| n.starts_with("Tree-2")), "{names:?}");
+        let b = a.scene.objects.iter().filter(|o| o.name == "Tree" || o.name.starts_with("Tree.")).fold(crate::mesh::Bounds::empty(), |b, o| crate::mesh::Bounds::union(&b, &o.mesh.bounds()));
+        assert!((b.foot()[0] - 3.0).abs() < 1e-6 && b.foot()[1].abs() < 1e-9, "its foot at `at`: {:?}", b.foot());
+        let r = call_json(&mut a, "import_asset", r#"{"query":"chair","source":"kaykit"}"#);
+        assert_eq!(r.get("isError").bool(), Some(false));
+        let r = call_json(&mut a, "import_asset", r#"{"pdb":"ETOH"}"#);
+        assert_eq!(r.get("isError").bool(), Some(false));
+        assert!(a.scene.objects.iter().any(|o| o.name == "ETOH.bonds-inferred"));
+        let r = call_json(&mut a, "import_asset", r#"{"source":"omnimod","id":"no/such"}"#);
+        assert_eq!(r.get("isError").bool(), Some(true));
+        assert!(tools().arr().iter().any(|t| t.get("name").str() == Some("import_asset")));
     }
 
     #[test]

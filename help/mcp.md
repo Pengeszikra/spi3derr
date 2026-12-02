@@ -63,6 +63,8 @@ If the AI cannot find `spi3derr`, give the full path: `~/.cargo/bin/spi3derr` (`
 | `air` | `background`, `fog`, `light`, `glow` |
 | `render` | What the camera sees, as a PNG the AI can look at |
 | `save` | A `.3draft` file in spi3derr's folder |
+| `search_assets` | Free models: `query`, `maxTriangles`, `source` (omnimod, kenney, kaykit, 3dassets, grab3d, polyhaven), `limit`; low-poly first, an unknown triangle count is null |
+| `import_asset` | Put one down, its foot at `at`: `source` + `id` (from search_assets), or `query` (+ `max_triangles`), `url`, `pdb`; `name`, `rotate_y`, `scale` or `height`, `copies: [{at, rotate_y}]`. Every object keeps its source and licence |
 
 1 unit = 1 metre, y is up, the ground is y = 0.
 
