@@ -189,12 +189,25 @@ pub struct Picker {
     pub import: Option<ImportPick>,
 }
 
-/// What /import found: the hits, the sources that did not answer, the words searched.
+/// What /import found: the hits, the sources that did not answer, the words searched; and where the browsing is.
 #[derive(Clone, Debug, Default)]
 pub struct ImportPick {
     pub hits: Vec<crate::import::Hit>,
     pub errors: Vec<(String, String)>,
     pub words: String,
+    pub browse: Browse,
+}
+
+/// /import without words browses: the sources, then a source's categories, then a category's models (Esc: a step back).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Browse {
+    /// the hits of /import words
+    #[default]
+    Search,
+    Sources,
+    Categories { source: String, cats: Vec<crate::import::Cat> },
+    /// the hits of one category (the categories kept for the way back)
+    Models { source: String, cat: crate::import::Cat, cats: Vec<crate::import::Cat> },
 }
 
 /// The story player (a Spider Build file is open): the playhead, play / pause, the speed, the recorded camera.
@@ -221,8 +234,10 @@ pub enum Job {
     Scene { merge: bool, result: Result<Scene, String> },
     /// /area: a piece of the world made into a model (and what to say about it)
     Area(Result<(Scene, String), String>),
-    /// /import words: what the model libraries found
-    ImportFound { words: String, found: crate::import::Found },
+    /// /import words (or a category chosen): what the model libraries found
+    ImportFound { words: String, found: crate::import::Found, browse: Browse },
+    /// /import: a source's categories
+    ImportCats { source: String, cats: Result<Vec<crate::import::Cat>, String> },
     /// /import: a model (or a molecule) read, to put down at the cross
     Imported(Result<crate::import::Loaded, String>),
 }
@@ -335,6 +350,14 @@ pub struct App {
     jobs: Vec<(Receiver<Job>, crate::progress::Shared)>,
     job_tick: u64,
 }
+
+/// Spider Paint's speed of a level (index.html pace): 1, 2.7, 5.6, 10.6 … for levels 1, 2, 3, 4 (the sign kept).
+pub fn pace(l: f64) -> f64 {
+    l.signum() * (1.7f64.powf(l.abs()) - 1.0) / 0.7
+}
+/// Spider Paint's target flight: rad/s a speed unit round the target (A D, R F), and the distance's change a second a unit (W S).
+pub const SWING: f64 = 0.175;
+pub const ZOOM: f64 = 0.09;
 
 pub fn fold(s: &str) -> String {
     s.to_lowercase()
@@ -625,18 +648,35 @@ impl App {
             return false;
         }
         let (r, u, f) = self.cam.basis();
+        let lv = self.levels();
         if let Some(t) = self.target.and_then(|t| self.tgt_pos(t)) {
+            // Spider Paint's target flight: A D / R F swing round it at SWING rad/s a speed unit (so as fast near as far),
+            // W S change the distance by ZOOM of it a second a speed unit
             let d0 = len(sub(t, self.cam.eye)).max(1e-9);
-            let side = add(mul(r, self.vel[0] * dt), mul(u, self.vel[1] * dt));
+            let side = add(mul(r, pace(lv[0]) * SWING * d0 * dt), mul(u, pace(lv[1]) * SWING * d0 * dt));
             let mut e = add(self.cam.eye, side);
             e = add(t, mul(norm(sub(e, t)), d0)); // (round it: the distance stays)
-            let d1 = (d0 - self.vel[2] * dt).max(self.unit * 0.2);
+            let d1 = (d0 * (-pace(lv[2]) * ZOOM * dt).exp()).max(self.unit * 0.2);
             self.cam.eye = add(t, mul(norm(sub(e, t)), d1));
             self.cam.look_at(t);
         } else {
-            self.cam.eye = add(self.cam.eye, mul(add(add(mul(r, self.vel[0]), mul(u, self.vel[1])), mul(f, self.vel[2])), dt));
+            let v = self.flight();
+            self.cam.eye = add(self.cam.eye, mul(add(add(mul(r, v[0]), mul(u, v[1])), mul(f, v[2])), dt));
         }
         true
+    }
+
+    /// The speed levels of the free flight / the target swing (W S, A D, R F presses): [side, up, forward].
+    pub fn levels(&self) -> V3 {
+        let u = self.unit.max(1e-12);
+        [self.vel[0] / u, self.vel[1] / u, self.vel[2] / u]
+    }
+
+    /// The free flight's velocity, units a second [side, up, forward]: Spider Paint's levels, pace(level) × the unit, the same
+    /// on every axis (a level more is 1.7 times faster, not one unit more).
+    pub fn flight(&self) -> V3 {
+        let l = self.levels();
+        [pace(l[0]) * self.unit, pace(l[1]) * self.unit, pace(l[2]) * self.unit]
     }
 
     /// Arrow keys / a drag: the view turns (round the target when there is one).
@@ -965,10 +1005,34 @@ impl App {
             return self.spawn(format!("importing pdb:{id}"), move || Job::Imported(crate::import::load(&fetch, &crate::import::Ref::Pdb(id), 1.0, None)));
         }
         if a.query.is_empty() {
-            return self.note("/import chair · /import spaceship --max 500 · /import tree --source kaykit (omnimod, kenney, kaykit, 3dassets, grab3d, polyhaven) · /import https://…/model.obj · /import pdb:1BNA");
+            // no words: browse: a source's categories (--source), or the sources first
+            if let Some(src) = a.source.clone() {
+                return self.import_browse_source(src);
+            }
+            self.picker = Some(Picker { q: String::new(), at: 0, top: 0, merge: false, import: Some(ImportPick { browse: Browse::Sources, ..Default::default() }) });
+            return;
         }
         let words = arg.trim().to_string();
-        self.spawn(format!("/import {words}"), move || Job::ImportFound { found: crate::import::search(&fetch, &a.query, a.max, a.source.as_deref(), 60), words });
+        self.spawn(format!("/import {words}"), move || Job::ImportFound { found: crate::import::search(&fetch, &a.query, a.max, a.source.as_deref(), 60), words, browse: Browse::Search });
+    }
+
+    /// /import browsing: the chosen source's categories (read off the drawing thread).
+    fn import_browse_source(&mut self, source: String) {
+        let fetch = crate::import::curl_fetch();
+        let what = format!("/import: the categories of {source}");
+        self.spawn(what, move || Job::ImportCats { cats: crate::import::categories(&fetch, &source), source });
+    }
+
+    /// /import browsing: the models of a category.
+    fn import_browse_category(&mut self, source: String, cat: crate::import::Cat, cats: Vec<crate::import::Cat>) {
+        let fetch = crate::import::curl_fetch();
+        let what = format!("/import: {} · {}", source, cat.name);
+        self.spawn(what, move || Job::ImportFound { found: crate::import::in_category(&fetch, &source, &cat.id), words: format!("{source} · {}", cat.name), browse: Browse::Models { source, cat, cats } });
+    }
+
+    /// The browsing list at a level (the sources, the categories): opened fresh, the cursor on `at`.
+    fn import_level(&mut self, browse: Browse, at: usize) {
+        self.picker = Some(Picker { q: String::new(), at, top: 0, merge: false, import: Some(ImportPick { browse, ..Default::default() }) });
     }
 
     /// A model read by /import: put down at the cross like the brush (it stands on the face under it), selected; it becomes
@@ -1945,6 +2009,15 @@ impl App {
     /// The entries of the list: the built-in models, then the library's.
     pub fn picker_entries(&self) -> Vec<Entry> {
         if let Some(ip) = self.picker.as_ref().and_then(|p| p.import.as_ref()) {
+            match &ip.browse {
+                Browse::Sources => {
+                    return crate::import::BROWSE.iter().enumerate().map(|(i, (_, title, about))| Entry { value: title.to_string(), label: about.to_string(), kind: "source".into(), file: Some(format!("src:{i}")), bytes: 0 }).collect();
+                }
+                Browse::Categories { cats, .. } => {
+                    return cats.iter().enumerate().map(|(i, c)| Entry { value: c.name.clone(), label: String::new(), kind: c.count.map(|n| format!("{n} models")).unwrap_or_else(|| "category".into()), file: Some(format!("cat:{i}")), bytes: 0 }).collect();
+                }
+                _ => {}
+            }
             // (the hits as the list's rows: the name, where it is from, its triangles and size; `file` points back at the hit)
             return ip
                 .hits
@@ -2084,14 +2157,17 @@ impl App {
                     self.note(format!("/area: {b:.0} buildings, {r:.0} roads{said} · © OpenStreetMap, Copernicus DEM · /w name.3draft saves it · /drive-car"));
                 }
                 Job::Area(Err(e)) => self.note(format!("/area: {e}")),
-                Job::ImportFound { words, found } => {
+                Job::ImportFound { words, found, browse } => {
                     if found.hits.is_empty() {
                         let why = found.errors.iter().map(|(s, e)| format!("{s}: {e}")).collect::<Vec<_>>().join(" · ");
                         self.note(format!("/import {words}: nothing found{}", if why.is_empty() { " (other or fewer words, --source)".into() } else { format!(" ({why})") }));
                     } else {
-                        self.picker = Some(Picker { q: String::new(), at: 0, top: 0, merge: false, import: Some(ImportPick { hits: found.hits, errors: found.errors, words }) });
+                        self.picker = Some(Picker { q: String::new(), at: 0, top: 0, merge: false, import: Some(ImportPick { hits: found.hits, errors: found.errors, words, browse }) });
                     }
                 }
+                Job::ImportCats { source, cats: Ok(cats) } if !cats.is_empty() => self.import_level(Browse::Categories { source, cats }, 0),
+                Job::ImportCats { source, cats: Ok(_) } => self.note(format!("/import: {source} has no categories")),
+                Job::ImportCats { source, cats: Err(e) } => self.note(format!("/import: {source}: {e}")),
                 Job::Imported(Ok(l)) => self.take_import(l),
                 Job::Imported(Err(e)) => self.note(format!("/import: {e}")),
             }
@@ -2103,7 +2179,18 @@ impl App {
         let page = self.size.1.saturating_sub(8).max(1);
         let Some(p) = self.picker.as_mut() else { return };
         match k {
-            Key::Esc => self.picker = None,
+            Key::Esc => {
+                // browsing /import: a step back (the models -> their categories -> the sources), else the list closes
+                let back = match p.import.as_ref().map(|ip| ip.browse.clone()) {
+                    Some(Browse::Models { source, cat, cats }) => Some((Browse::Categories { source, cats: cats.clone() }, cats.iter().position(|c| *c == cat).unwrap_or(0))),
+                    Some(Browse::Categories { source, .. }) => Some((Browse::Sources, crate::import::BROWSE.iter().position(|b| b.0 == source).unwrap_or(0))),
+                    _ => None,
+                };
+                match back {
+                    Some((b, at)) => self.import_level(b, at),
+                    None => self.picker = None,
+                }
+            }
             Key::Up => p.at = p.at.saturating_sub(1),
             Key::Down => p.at = (p.at + 1).min(n.saturating_sub(1)),
             Key::PageUp => p.at = p.at.saturating_sub(page),
@@ -2121,8 +2208,25 @@ impl App {
             Key::Enter => {
                 let (at, merge) = (p.at, p.merge);
                 let hits = p.import.as_ref().map(|ip| ip.hits.clone());
+                let browse = p.import.as_ref().map(|ip| ip.browse.clone());
                 if let Some(e) = self.picker_list().into_iter().nth(at) {
                     self.picker = None;
+                    let pick = |pre: &str| e.file.as_deref().and_then(|f| f.strip_prefix(pre)).and_then(|i| i.parse::<usize>().ok());
+                    match &browse {
+                        Some(Browse::Sources) => {
+                            if let Some(i) = pick("src:") {
+                                self.import_browse_source(crate::import::BROWSE[i].0.to_string());
+                            }
+                            return;
+                        }
+                        Some(Browse::Categories { source, cats }) => {
+                            if let Some(c) = pick("cat:").and_then(|i| cats.get(i).cloned()) {
+                                self.import_browse_category(source.clone(), c, cats.clone());
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
                     if let Some(hits) = hits {
                         // an /import hit: read it off the drawing thread, then it is put down at the cross
                         let Some(h) = e.file.as_deref().and_then(|f| f.strip_prefix("import:")).and_then(|i| i.parse::<usize>().ok()).and_then(|i| hits.get(i).cloned()) else { return };
@@ -3262,6 +3366,85 @@ mod tests {
         assert!(a.picker.is_none());
         let Line::Note { text, .. } = &a.line else { panic!("a note") };
         assert!(text.contains("nothing found"), "{text}");
+    }
+
+    #[test]
+    fn import_without_words_browses_sources_then_categories_then_models() {
+        let mut a = app("globe");
+        let before = a.scene.objects.len();
+        a.command("/import");
+        let src: Vec<String> = a.picker_list().iter().map(|e| e.value.clone()).collect();
+        assert_eq!(src, vec!["OmniMod", "Kenney", "KayKit", "3DAssets.dev", "Grab3D", "Poly Haven"], "the sources first");
+        assert!(crate::view::lines_of(&a.draw(110, 30)).join("\n").contains("import: the sources"));
+        a.key(Key::Enter); // OmniMod
+        wait_jobs(&mut a);
+        let cats: Vec<(String, String)> = a.picker_list().iter().map(|e| (e.value.clone(), e.kind.clone())).collect();
+        assert!(cats.contains(&("furniture".into(), "2 models".into())), "its categories with their sizes: {cats:?}");
+        assert!(crate::view::lines_of(&a.draw(110, 30)).join("\n").contains("import: omnimod · its categories"));
+        keys(&mut a, "furn");
+        a.key(Key::Enter);
+        wait_jobs(&mut a);
+        let models: Vec<String> = a.picker_list().iter().map(|e| e.value.clone()).collect();
+        assert_eq!(models, vec!["chair_A", "chair"], "the category's models, the lighter first");
+        // Esc: a step back each time, the cursor on where it was
+        a.key(Key::Esc);
+        assert!(matches!(a.picker.as_ref().and_then(|p| p.import.as_ref()).map(|i| &i.browse), Some(Browse::Categories { .. })));
+        assert_eq!(a.picker_list()[a.picker.as_ref().unwrap().at].value, "furniture");
+        a.key(Key::Esc);
+        assert!(matches!(a.picker.as_ref().and_then(|p| p.import.as_ref()).map(|i| &i.browse), Some(Browse::Sources)));
+        a.key(Key::Esc);
+        assert!(a.picker.is_none());
+        // --source straight to the categories; a model taken from a category is put down as from a search
+        a.command("/import --source grab3d");
+        wait_jobs(&mut a);
+        assert_eq!(a.picker_list().iter().map(|e| e.value.clone()).collect::<Vec<_>>(), vec!["Props"]);
+        a.key(Key::Enter);
+        wait_jobs(&mut a);
+        a.key(Key::Enter);
+        wait_jobs(&mut a);
+        assert_eq!(a.scene.objects.len(), before + 1);
+        assert!(a.scene.objects.last().unwrap().name.starts_with("Sign"));
+        // a source that does not answer says so
+        a.command("/import --source 3dassets");
+        wait_jobs(&mut a);
+        assert!(a.picker.is_none());
+        let Line::Note { text, .. } = &a.line else { panic!("a note") };
+        assert!(text.contains("3dassets"), "{text}");
+    }
+
+    #[test]
+    fn the_flight_speeds_are_spider_paints() {
+        let mut a = app("globe");
+        a.target = None;
+        a.vel = [0.0; 3];
+        let u = a.unit;
+        // a level more is 1.7 times faster (pace), the same on every axis: A D as fast as W S
+        a.key(Key::Char('d'));
+        a.key(Key::Char('d'));
+        a.key(Key::Char('w'));
+        a.key(Key::Char('w'));
+        let v = a.flight();
+        assert!((v[0] - v[2]).abs() < 1e-12 && (v[0] / u - 2.7).abs() < 1e-9, "{v:?}");
+        let e0 = a.cam.eye;
+        a.tick(0.5);
+        let (r, _, f) = a.cam.basis();
+        let d = sub(a.cam.eye, e0);
+        assert!((dot(d, r) - dot(d, f)).abs() < 1e-9 && (dot(d, r) - 2.7 * u * 0.5).abs() < 1e-9);
+        // with a target: A D swing round it at SWING rad/s a level, as fast near as far
+        for far in [5.0, 50.0] {
+            let mut a = app("globe");
+            a.vel = [0.0; 3];
+            a.target = Some(Tgt::Obj(0));
+            let t = a.tgt_pos(Tgt::Obj(0)).unwrap();
+            a.cam.eye = add(t, [0.0, 0.0, far]);
+            a.cam.look_at(t);
+            a.key(Key::Char('d'));
+            let y0 = a.cam.yaw;
+            a.tick(0.1);
+            let turned = (a.cam.yaw - y0).abs();
+            assert!((turned - SWING * 0.1).abs() < 0.002, "{far}: {turned}");
+            assert!((len(sub(a.cam.eye, t)) - far).abs() < 1e-6 * far, "the distance stays");
+        }
     }
 
     #[test]

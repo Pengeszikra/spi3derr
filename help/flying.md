@@ -2,7 +2,7 @@
 
 | Key | Action |
 |---|---|
-| W A S D R F | Fly forward, left, back, right, up, down; every press is one speed step (one twentieth of the scene) |
+| W A S D R F | Fly forward, left, back, right, up, down; every press is one speed level, and as in Spider Paint each level is faster than the last: 1, 2.7, 5.6, 9.9 … × the step (one twentieth of the scene) a second, the same sideways as forward |
 | Space | Speed zero |
 | Arrow keys | Turn the view 5° (Shift: 1°); a drag with the mouse does the same |
 | PgUp / PgDn, the wheel | Move towards / away from what is under the cross |
@@ -19,7 +19,7 @@
 | Shift+L | The dark edge lines on / off |
 
 With a **target**, W A S D R F move the camera **round** and towards the target instead: A / D and R / F swing round
-it (the line under the picture shows the angular speed, ω), W / S come closer or go away.
+it at 10° a second a level (1, 2.7, 5.6 … as Spider Paint: as fast near as far; the line under the picture shows the angular speed, ω), W / S come closer or go away by 9 % of the distance a second a level.
 
 ## The picture
 

@@ -251,7 +251,12 @@ impl App {
         let Some(p) = self.picker.as_mut() else { return };
         g.fill(x0, y0, w, h, PANEL);
         let title = match &p.import {
-            Some(ip) => format!(" import: {} · {} of {} · type to narrow · ↑ ↓ PgUp PgDn · Enter puts it down at the cross · Esc", ip.words, list.len(), total),
+            Some(ip) => match &ip.browse {
+                crate::app::Browse::Sources => format!(" import: the sources · {} of {} · Enter: its categories · Esc · (or /import words, /import pdb:1BNA)", list.len(), total),
+                crate::app::Browse::Categories { source, .. } => format!(" import: {source} · its categories · {} of {} · type to narrow · Enter: its models · Esc back", list.len(), total),
+                crate::app::Browse::Models { .. } => format!(" import: {} · {} of {} · type to narrow · Enter puts it down at the cross · Esc back", ip.words, list.len(), total),
+                crate::app::Browse::Search => format!(" import: {} · {} of {} · type to narrow · ↑ ↓ PgUp PgDn · Enter puts it down at the cross · Esc", ip.words, list.len(), total),
+            },
             None => format!(" {} · {} of {} · type to find · ↑ ↓ PgUp PgDn · Enter {} · Esc", if p.merge { "merge a scene" } else { "load a scene" }, list.len(), total, if p.merge { "adds it" } else { "opens it" }),
         };
         g.text(x0, y0, &fit(&title, w), TEXT, [24, 70, 74], w);
@@ -678,13 +683,14 @@ impl App {
             s += &format!(" · {:.0} fps", self.fps);
             s
         } else {
-            let v = self.vel;
+            let v = self.flight();
             let vlen = len(v);
             let mut s = format!("{} u/s · |v| {} u/s", short(v[2]), short(vlen));
             if let Some(t) = self.target {
                 if let Some(p) = self.tgt_pos(t) {
                     let d = len(sub(p, self.cam.eye)).max(1e-12);
-                    let om = (v[0] * v[0] + v[1] * v[1]).sqrt() / d / DEG;
+                    let l = self.levels();
+                    let om = (crate::app::pace(l[0]).powi(2) + crate::app::pace(l[1]).powi(2)).sqrt() * crate::app::SWING / DEG;
                     s += &format!(" · ω {om:.0}°/s {} · ◎ {} · wasdrf orbit · Tab next · Esc free", short(d), self.tgt_name(t));
                 }
             } else {

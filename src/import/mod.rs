@@ -391,7 +391,11 @@ fn query_escape(s: &str) -> String {
 }
 
 fn assets3d_search(fetch: &Fetch, q: &str, max: Option<u64>) -> Result<Vec<Hit>, String> {
-    let b = fetch(&format!("{ASSETS3D}/api/v1/assets?q={}&limit=40", query_escape(q)))?;
+    assets3d_list(fetch, &format!("{ASSETS3D}/api/v1/assets?q={}&limit=40", query_escape(q)), max)
+}
+
+fn assets3d_list(fetch: &Fetch, url: &str, max: Option<u64>) -> Result<Vec<Hit>, String> {
+    let b = fetch(url)?;
     let j = json::parse(&String::from_utf8_lossy(&b))?;
     Ok(j.get("data")
         .arr()
@@ -492,6 +496,113 @@ pub fn search(fetch: &Fetch, query: &str, max: Option<u64>, source: Option<&str>
     found.hits.sort_by(|a, b| step(b).cmp(&step(a)).then(a.tris.unwrap_or(u64::MAX).cmp(&b.tris.unwrap_or(u64::MAX))).then(a.name.cmp(&b.name)));
     found.hits.truncate(limit.clamp(1, 200));
     found
+}
+
+// ---------------------------------------------------------------- browsing: the sources, their categories, a category's models
+
+/// A source to browse: its name in /import --source, a title, a line about it.
+pub const BROWSE: [(&str, &str, &str); 6] = [
+    ("omnimod", "OmniMod", "Kenney + KayKit: about 6000 low-poly models, OBJ, CC0"),
+    ("kenney", "Kenney", "the Kenney kits of OmniMod: low-poly, CC0"),
+    ("kaykit", "KayKit", "the KayKit packs of OmniMod: low-poly, one texture atlas, CC0"),
+    ("3dassets", "3DAssets.dev", "GLB models, CC0"),
+    ("grab3d", "Grab3D", "about 2500 GLB models (the light variant), CC0"),
+    ("polyhaven", "Poly Haven", "photo-scanned glTF models, heavy, CC0"),
+];
+
+/// A category of a source: its key (for the source), its name, how many models it holds (when known).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cat {
+    pub id: String,
+    pub name: String,
+    pub count: Option<usize>,
+}
+
+fn count_by(keys: impl Iterator<Item = (String, String)>) -> Vec<Cat> {
+    let mut v: Vec<Cat> = vec![];
+    for (id, name) in keys {
+        if id.is_empty() {
+            continue;
+        }
+        match v.iter_mut().find(|c| c.id == id) {
+            Some(c) => c.count = Some(c.count.unwrap_or(0) + 1),
+            None => v.push(Cat { id, name, count: Some(1) }),
+        }
+    }
+    v.sort_by_key(|c| c.name.to_lowercase());
+    v
+}
+
+/// The categories of a source (OmniMod's six, Grab3D's, 3DAssets.dev's, Poly Haven's), with their sizes.
+pub fn categories(fetch: &Fetch, source: &str) -> Result<Vec<Cat>, String> {
+    let nice = |s: &str| s.replace(['-', '_'], " ");
+    match source {
+        "omnimod" | "kenney" | "kaykit" => {
+            let list = catalogue(&OMNIMOD, fetch, &format!("{OMNIMOD_BASE}/catalog/index.min.json"), "models")?;
+            let only = (source != "omnimod").then_some(source);
+            Ok(count_by(list.iter().filter(|m| only.map(|o| m.get("source").str() == Some(o)).unwrap_or(true)).map(|m| {
+                let c = m.get("category").str().unwrap_or("").to_string();
+                (c.clone(), nice(&c))
+            })))
+        }
+        "grab3d" => {
+            let list = catalogue(&GRAB, fetch, &format!("{GRAB3D}/api/v1/models.json"), "models")?;
+            Ok(count_by(list.iter().filter(|m| grab_file(m).is_some()).map(|m| {
+                let id = m.get("category").str().unwrap_or("").to_string();
+                let name = m.get("categoryName").str().map(String::from).unwrap_or_else(|| nice(&id));
+                (id, name)
+            })))
+        }
+        "3dassets" => {
+            let b = fetch(&format!("{ASSETS3D}/api/v1/categories"))?;
+            let j = json::parse(&String::from_utf8_lossy(&b))?;
+            let items = if j.get("data").arr().is_empty() { j.arr().to_vec() } else { j.get("data").arr().to_vec() };
+            let mut v: Vec<Cat> = items
+                .iter()
+                .filter_map(|c| {
+                    let id = c.get("slug").str().or(c.get("id").str())?.to_string();
+                    let name = c.get("title").str().or(c.get("name").str()).map(String::from).unwrap_or_else(|| nice(&id));
+                    let count = c.get("count").num().or(c.get("assetCount").num()).or(c.get("assets").num()).map(|n| n as usize);
+                    Some(Cat { id, name, count })
+                })
+                .collect();
+            v.sort_by_key(|c| c.name.to_lowercase());
+            Ok(v)
+        }
+        "polyhaven" => {
+            let b = fetch("https://api.polyhaven.com/assets?t=models")?;
+            let j = json::parse(&String::from_utf8_lossy(&b))?;
+            Ok(count_by(j.obj().iter().flat_map(|(_, a)| a.get("categories").arr().iter().filter_map(|c| c.str().map(|s| (s.to_string(), nice(s)))).collect::<Vec<_>>())))
+        }
+        s => Err(format!("unknown source \"{s}\"")),
+    }
+}
+
+/// The models of one category, the lightest first (an unknown triangle count last).
+pub fn in_category(fetch: &Fetch, source: &str, cat: &str) -> Found {
+    let r = match source {
+        "omnimod" | "kenney" | "kaykit" => omnimod_search(fetch, &[], None, (source != "omnimod").then_some(source)).map(|v| v.into_iter().filter(|h| h.category == cat).collect()),
+        "grab3d" => catalogue(&GRAB, fetch, &format!("{GRAB3D}/api/v1/models.json"), "models").and_then(|list| {
+            let slugs: Vec<String> = list.iter().filter(|m| m.get("category").str() == Some(cat)).filter_map(|m| m.get("slug").str().map(String::from)).collect();
+            grab3d_search(fetch, &[], None).map(|v| v.into_iter().filter(|h| slugs.contains(&h.id)).collect())
+        }),
+        "3dassets" => assets3d_list(fetch, &format!("{ASSETS3D}/api/v1/assets?category={}&limit=100", query_escape(cat)), None),
+        "polyhaven" => {
+            let b = fetch("https://api.polyhaven.com/assets?t=models");
+            b.and_then(|b| json::parse(&String::from_utf8_lossy(&b))).and_then(|j| {
+                let ids: Vec<String> = j.obj().iter().filter(|(_, a)| a.get("categories").arr().iter().any(|c| c.str() == Some(cat))).map(|(k, _)| k.clone()).collect();
+                polyhaven_search(fetch, &[], None).map(|v| v.into_iter().filter(|h| ids.contains(&h.id)).collect())
+            })
+        }
+        s => Err(format!("unknown source \"{s}\"")),
+    };
+    match r {
+        Ok(mut hits) => {
+            hits.sort_by(|a, b| a.tris.unwrap_or(u64::MAX).cmp(&b.tris.unwrap_or(u64::MAX)).then(a.name.cmp(&b.name)));
+            Found { hits, errors: vec![] }
+        }
+        Err(e) => Found { hits: vec![], errors: vec![(source.to_string(), e)] },
+    }
 }
 
 // ---------------------------------------------------------------- loading
