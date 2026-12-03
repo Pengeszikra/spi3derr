@@ -1,8 +1,14 @@
 # Edit mode (Q)
 
 Put the cross on an object and press **Q**. That object is the active one, the others are dimmed, and the camera
-targets it (with the eye inside the object it stays where it is). **Q** again leaves; the camera goes back. With
+targets it (with the eye inside the object it stays where it is). Every other object that comes nearer to the eye than
+the active object's nearest point is drawn only as thin lines, not as a solid, so nothing covers the active object, not
+even a neighbour beside it. **Q** again leaves; the camera goes back. With
 nothing under the cross and no target, **Q** makes a new 1 m cube of the current material and edits it.
+
+**No selection needed.** G, S, R and E with nothing selected take what is under the cross: in points mode (1) the
+nearest point, in lines mode (2) the nearest line, in faces mode (3) the face under the cross (E always takes a face). It
+becomes the selection, so it stays selected after.
 
 | Key | Action |
 |---|---|
@@ -11,7 +17,7 @@ nothing under the cross and no target, **Q** makes a new 1 m cube of the current
 | G | Move the selection with the pointer; X Y Z lock an axis; type metres; click or Enter keeps it, Esc takes it back |
 | S | Size about the middle of the selection; X Y Z along one axis; type a factor |
 | R | Turn about the middle of the selection, round the view's axis (X Y Z: a world axis); type degrees |
-| E | Push the selected faces out: a wall joins them to where they were, and they move along their normal at once (type the distance) |
+| E | Push the selected faces out: a wall joins them to where they were (only round the outline of faces that touch), and they move at once (type the distance). A flat region moves along its normal (X Y Z lock it); a curved one, such as a band round a barrel, moves every point along its own normal at an even thickness: pull the pointer away from the selection to push it out, toward it to push it in |
 | F | Fill: the selected points (1) or the points of the selected lines (2) become a new face, facing away from the object |
 | N | Turn the selected faces round (with none selected: every face of the object) |
 | Shift+X, Delete | Delete the selection: a point with the faces that use it, a line with the faces on it, a face alone |

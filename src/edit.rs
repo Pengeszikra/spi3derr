@@ -138,6 +138,52 @@ pub fn delete(m: &mut Mesh, mode: Mode, s: &Sel) -> usize {
 /// sides that only one selected face has). The selected faces keep their indices; returns the new points and the
 /// faces' mean normal (the direction the grab after it follows).
 pub fn extrude(m: &mut Mesh, faces: &[usize]) -> (Vec<u32>, V3) {
+    let (pairs, n) = extrude_pairs(m, faces);
+    let mut pts: Vec<u32> = pairs.iter().map(|p| p.1).collect();
+    pts.sort_unstable();
+    (pts, n)
+}
+
+/// The way each point of a region of faces goes when it is pushed out (as Spider Paint's E): a flat region (all its faces
+/// facing one way) has one normal, returned as None (the grab follows the mean normal, X Y Z can lock it); a curved one gives
+/// every point its own: the mean of the selected faces round it, longer where faces meet at an angle, so every face moves out
+/// by the same distance (a band of faces round a barrel rises as a hoop). Keyed by the point (the old index).
+pub fn push_dirs(m: &Mesh, faces: &[usize]) -> Option<std::collections::HashMap<u32, V3>> {
+    use std::collections::HashMap;
+    let fns: Vec<V3> = faces.iter().map(|&fi| norm(newell(&m.face_points(&m.faces[fi])))).collect();
+    let mut sum = [0.0; 3];
+    for n in &fns {
+        sum = add(sum, *n);
+    }
+    let avg = norm(sum);
+    if len(sum) > 1e-9 && fns.iter().all(|n| dot(*n, avg) > 0.9998) {
+        return None;
+    }
+    let mut acc: HashMap<u32, V3> = HashMap::new();
+    for (k, &fi) in faces.iter().enumerate() {
+        for &v in &m.faces[fi].v {
+            let e = acc.entry(v).or_insert([0.0; 3]);
+            *e = add(*e, fns[k]);
+        }
+    }
+    let mut out = HashMap::new();
+    for (v, t) in acc {
+        let d = norm(t);
+        let (mut c, mut n) = (0.0, 0.0);
+        for (k, &fi) in faces.iter().enumerate() {
+            if m.faces[fi].v.contains(&v) {
+                c += dot(d, fns[k]);
+                n += 1.0;
+            }
+        }
+        let cos = (if n > 0.0 { c / n } else { 1.0 }).max(0.35);
+        out.insert(v, mul(d, 1.0 / cos));
+    }
+    Some(out)
+}
+
+/// extrude, returning (old point, its new copy) pairs.
+pub fn extrude_pairs(m: &mut Mesh, faces: &[usize]) -> (Vec<(u32, u32)>, V3) {
     use std::collections::HashMap;
     let mut count: HashMap<(u32, u32), usize> = HashMap::new();
     for &fi in faces {
@@ -176,9 +222,9 @@ pub fn extrude(m: &mut Mesh, faces: &[usize]) -> (Vec<u32>, V3) {
     for (a, b, mat, color) in walls {
         m.faces.push(Face { v: vec![a, b, map[&b], map[&a]], mat, color, extra: vec![] });
     }
-    let mut pts: Vec<u32> = map.values().copied().collect();
-    pts.sort_unstable();
-    (pts, norm(normal))
+    let mut pairs: Vec<(u32, u32)> = map.into_iter().collect();
+    pairs.sort_unstable();
+    (pairs, norm(normal))
 }
 
 /// F: the points become one new face, wound to look away from the middle of the object; its material from a neighbour.
@@ -303,6 +349,38 @@ mod tests {
             }
         }
         c.iter().all(|(&(a, b), &n)| n == 1 && c.get(&(b, a)) == Some(&1))
+    }
+    #[test]
+    fn a_band_round_a_barrel_rises_as_a_hoop() {
+        // a 12-sided tube, three rows of quads: the middle row pushed out along its own normals
+        let n = 12;
+        let mut m = Mesh::default();
+        for y in [0.0, 0.4, 0.6, 1.0] {
+            for i in 0..n {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                m.positions.push([0.5 * a.cos(), y, 0.5 * a.sin()]);
+            }
+        }
+        for r in 0..3u32 {
+            for i in 0..n as u32 {
+                let (a, b) = (r * n as u32 + i, r * n as u32 + (i + 1) % n as u32);
+                m.faces.push(Face { v: vec![a, a + n as u32, b + n as u32, b], mat: Some("wood".into()), color: Some("#a86".into()), extra: vec![] });
+            }
+        }
+        let band: Vec<usize> = (n..2 * n).collect();
+        let dirs = push_dirs(&m, &band).expect("a curved region has its own normals");
+        let (pairs, _) = extrude_pairs(&mut m, &band);
+        assert_eq!(m.faces.len(), 3 * n + 2 * n); // only the band's two outlines get walls
+        for (old, new) in pairs {
+            m.positions[new as usize] = add(m.positions[new as usize], mul(dirs[&old], 0.1));
+            let p = m.positions[new as usize];
+            let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
+            assert!((r - (0.5 + 0.1 / (std::f64::consts::PI / n as f64).cos())).abs() < 1e-9, "r = {r}");
+        }
+        // one face: flat, the grab follows its normal
+        let mut c = Mesh::cube([1.0; 3], [0.0; 3], "wood", "#fff");
+        assert!(push_dirs(&c, &[0]).is_none());
+        let _ = extrude(&mut c, &[0]);
     }
     #[test]
     fn extrude_keeps_it_closed_and_outward() {

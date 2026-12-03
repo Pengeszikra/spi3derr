@@ -146,6 +146,8 @@ pub struct Tool {
     /// a world axis (x y z), the view's (v) or a normal (n); None: free (G, S)
     pub axis: Option<char>,
     pub normal: Option<V3>,
+    /// E on a curved region: each point's own way out (aligned with Scope::Points), used while the axis is the normal ('n')
+    pub dirs: Option<Vec<V3>>,
     pub typed: String,
     /// where the pointer was and is (picture pixels; the arrow keys move it too)
     pub m0: (f64, f64),
@@ -1148,11 +1150,14 @@ impl App {
     // ---- tools: G R S (on objects, or on points in the edit mode)
 
     pub fn start_tool(&mut self, kind: Kind) {
+        if self.edit.is_some() {
+            self.cursor_item(None);
+        }
         if let Some(e) = &self.edit {
             let m = &self.scene.objects[e.obj].mesh;
             let pts = edit::points_of(m, e.mode, &e.sel);
             if pts.is_empty() {
-                return self.note("select something first (1 points, 2 lines, 3 faces; A: all)");
+                return self.note("put the cross on the object, or select (1 points, 2 lines, 3 faces; A: all)");
             }
             let o = e.obj;
             return self.start_tool_on(kind, Scope::Points(o, pts), true);
@@ -1203,6 +1208,7 @@ impl App {
             radius: b.radius.max(self.unit * 0.5),
             axis,
             normal: None,
+            dirs: None,
             typed: String::new(),
             m0: m,
             m,
@@ -1366,6 +1372,19 @@ impl App {
                     }
                 }
             }
+            Scope::Points(o, pts) if t.dirs.is_some() && t.axis == Some('n') && t.kind == Kind::Grab => {
+                // a curved region pushed out: every point along its own normal
+                let (v, s) = self.tool_push();
+                said = s;
+                let dirs = t.dirs.as_ref().unwrap();
+                let mut m = t.orig[0].clone();
+                for (k, &p) in pts.iter().enumerate() {
+                    m.positions[p as usize] = add(m.positions[p as usize], mul(dirs[k], v));
+                }
+                if let Some(ob) = self.scene.objects.get_mut(*o) {
+                    ob.mesh = m;
+                }
+            }
             Scope::Points(o, pts) => {
                 let (xf, s) = self.tool_xf(0);
                 said = s;
@@ -1389,6 +1408,110 @@ impl App {
             t.said = said;
         }
         self.dirty = true;
+    }
+
+    /// E on a curved region: how far it is pushed: a typed number (metres), else the pointer's distance from the middle of the
+    /// selection on the picture against where it started (away: out, toward: in).
+    fn tool_push(&self) -> (f64, String) {
+        let t = self.tool.as_ref().unwrap();
+        let Some(fr) = self.frame.as_ref() else { return (0.0, String::new()) };
+        let cam = &fr.cam;
+        let v = match t.typed.parse::<f64>() {
+            Ok(v) => v,
+            Err(_) => {
+                let p = cam.project(t.center);
+                let z = cam.to_view(t.center)[2].max(cam.near);
+                let d0 = ((t.m0.0 - p.0).powi(2) + (t.m0.1 - p.1).powi(2)).sqrt();
+                let d1 = ((t.m.0 - p.0).powi(2) + (t.m.1 - p.1).powi(2)).sqrt();
+                (d1 - d0) * z / cam.k
+            }
+        };
+        (v, format!("push {v:.3} m along the normals"))
+    }
+
+    /// No selection needed in the edit mode: with nothing selected (in the mode on, or in `want`), the point, line or face
+    /// under the cross becomes the selection (1: the nearest point, 2: the nearest line, 3: the face under the cross), so a
+    /// tool acts on it and it stays selected after. `want`: the mode a key needs (E: faces); None: the mode that is on.
+    fn cursor_item(&mut self, want: Option<Mode>) {
+        let Some(e) = self.edit.clone() else { return };
+        let mode = want.unwrap_or(e.mode);
+        if mode == e.mode && !e.sel.is_empty(mode) {
+            return;
+        }
+        let (Some((px, py)), Some(fr)) = (self.aim_px(), self.frame.as_ref()) else { return };
+        let m = &self.scene.objects[e.obj].mesh;
+        let (x, y) = (px as f64 + 0.5, py as f64 + 0.5);
+        let under = self.hit_at(px, py).filter(|h| h.0 == e.obj as i32 && h.1 >= 0).map(|h| h.1 as usize);
+        let mut sel = Sel::default();
+        match mode {
+            Mode::Faces => match under {
+                Some(f) => sel.faces.push(f),
+                None => return,
+            },
+            Mode::Points => {
+                let pool: Vec<u32> = match under {
+                    Some(f) => m.faces[f].v.clone(),
+                    None => (0..m.positions.len() as u32).collect(),
+                };
+                let best = pool.into_iter().filter_map(|i| {
+                    let (sx, sy, z) = fr.cam.project(m.positions[i as usize]);
+                    (z > fr.cam.near).then(|| (((sx - x).powi(2) + (sy - y).powi(2)).sqrt(), i))
+                }).min_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                match best {
+                    Some((_, i)) => sel.points.push(i),
+                    None => return,
+                }
+            }
+            Mode::Lines => {
+                let mut best = (f64::INFINITY, None);
+                for l in edit::lines(m) {
+                    let a = fr.cam.project(m.positions[l.0 as usize]);
+                    let b = fr.cam.project(m.positions[l.1 as usize]);
+                    if a.2 <= fr.cam.near || b.2 <= fr.cam.near {
+                        continue;
+                    }
+                    let (vx, vy) = (b.0 - a.0, b.1 - a.1);
+                    let l2 = vx * vx + vy * vy;
+                    let t = if l2 < 1e-9 { 0.0 } else { (((x - a.0) * vx + (y - a.1) * vy) / l2).clamp(0.0, 1.0) };
+                    let d = ((a.0 + vx * t - x).powi(2) + (a.1 + vy * t - y).powi(2)).sqrt();
+                    if d < best.0 {
+                        best = (d, Some(l));
+                    }
+                }
+                match best.1 {
+                    Some(l) => sel.lines.push(l),
+                    None => return,
+                }
+            }
+        }
+        let ed = self.edit.as_mut().unwrap();
+        ed.mode = mode;
+        ed.sel = sel;
+        self.dirty = true;
+    }
+
+    /// Q: the objects that come nearer to the eye than the edited object's nearest point. They are not drawn as solids (look),
+    /// only as their lines (the overlays), so nothing covers the edited object, not even a neighbour beside it.
+    pub fn fore_objects(&self) -> Vec<usize> {
+        let Some(e) = &self.edit else { return vec![] };
+        let Some(ed) = self.scene.objects.get(e.obj) else { return vec![] };
+        if ed.mesh.positions.is_empty() {
+            return vec![];
+        }
+        let (eye, f) = (self.cam.eye, self.cam.f());
+        let depth = |p: V3| dot(sub(p, eye), f);
+        let near = ed.mesh.positions.iter().map(|p| depth(*p)).fold(f64::INFINITY, f64::min);
+        let clip = near + ed.mesh.bounds().radius * 1e-3;
+        let mut out = vec![];
+        for (i, o) in self.scene.objects.iter().enumerate() {
+            if i == e.obj || self.solo.is_some_and(|s| s != i) {
+                continue;
+            }
+            if o.mesh.positions.iter().any(|p| depth(*p) < clip) {
+                out.push(i);
+            }
+        }
+        out
     }
 
     pub fn confirm_tool(&mut self) {
@@ -1658,15 +1781,23 @@ impl App {
             Key::Char('s') => self.start_tool(Kind::Size),
             Key::Char('r') => self.start_tool(Kind::Turn),
             Key::Char('e') => {
+                if e.sel.faces.is_empty() || e.mode != Mode::Faces {
+                    self.cursor_item(Some(Mode::Faces));
+                }
+                let e = self.edit.clone().unwrap();
                 if e.mode != Mode::Faces || e.sel.faces.is_empty() {
-                    self.note("E pushes faces out: select faces first (3, click)");
+                    self.note("E pushes faces out: put the cross on a face, or select faces (3, click)");
                 } else {
                     self.push_undo();
-                    let (pts, n) = edit::extrude(&mut self.scene.objects[e.obj].mesh, &e.sel.faces);
+                    let dirs = edit::push_dirs(&self.scene.objects[e.obj].mesh, &e.sel.faces);
+                    let (pairs, n) = edit::extrude_pairs(&mut self.scene.objects[e.obj].mesh, &e.sel.faces);
+                    let pts: Vec<u32> = pairs.iter().map(|p| p.1).collect();
+                    let dirs = dirs.map(|d| pairs.iter().map(|p| d.get(&p.0).copied().unwrap_or(n)).collect::<Vec<V3>>());
                     self.start_tool_on(Kind::Grab, Scope::Points(e.obj, pts), false);
                     if let Some(t) = &mut self.tool {
                         t.axis = Some('n');
                         t.normal = Some(n);
+                        t.dirs = dirs;
                     }
                     self.apply_tool();
                 }
@@ -3696,6 +3827,43 @@ mod tests {
         assert!(a.scene.objects.is_empty());
         keys(&mut a, "u");
         assert_eq!(a.scene.objects.len(), 1);
+    }
+
+    #[test]
+    fn edit_mode_hides_what_is_in_front_and_needs_no_selection() {
+        let mut a = app("bridge");
+        a.command("/new");
+        a.draw(100, 32);
+        keys(&mut a, "q");
+        let o = a.edit.as_ref().unwrap().obj;
+        // a wall half way between the eye and the edited cube, and one far behind it
+        let c = a.scene.objects[o].mesh.bounds().center;
+        let (eye, f) = (a.cam.eye, a.cam.f());
+        let mid = mul(add(eye, c), 0.5);
+        let far = add(c, mul(f, 5.0));
+        a.scene.objects.push(Object::new("front", Mesh::cube([4.0, 4.0, 0.1], mid, "wood", "#888")));
+        a.scene.objects.push(Object::new("behind", Mesh::cube([4.0, 4.0, 0.1], far, "wood", "#888")));
+        a.draw(100, 32);
+        let front = a.scene.objects.len() - 2;
+        assert_eq!(a.fore_objects(), vec![front]);
+        let look = a.look();
+        assert!(look.hidden[front] && !look.hidden[front + 1] && !look.hidden[o]);
+        // E with nothing selected: the face under the cross (the wall in front does not cover it)
+        assert!(a.edit.as_ref().unwrap().sel.faces.is_empty());
+        keys(&mut a, "e0.5\n");
+        assert_eq!(a.scene.objects[o].mesh.faces.len(), 10);
+        assert_eq!(a.edit.as_ref().unwrap().sel.faces.len(), 1);
+        // G with nothing selected in the points mode: the nearest point
+        keys(&mut a, "1");
+        a.edit.as_mut().unwrap().sel.clear();
+        keys(&mut a, "g");
+        assert!(a.tool.is_some());
+        assert_eq!(a.edit.as_ref().unwrap().sel.points.len(), 1);
+        a.key(Key::Esc);
+        // out of Q everything is drawn again
+        a.key(Key::Esc);
+        keys(&mut a, "q");
+        assert!(a.edit.is_none() && a.fore_objects().is_empty());
     }
 
     #[test]

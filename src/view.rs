@@ -336,6 +336,16 @@ impl App {
         if let Some(s) = self.solo {
             look.hidden = (0..n).map(|i| i != s).collect();
         }
+        // Q: what comes nearer to the eye than the edited object is not drawn (only its lines, in the overlays)
+        let fore = self.fore_objects();
+        if !fore.is_empty() {
+            if look.hidden.len() != n {
+                look.hidden = vec![false; n];
+            }
+            for i in fore {
+                look.hidden[i] = true;
+            }
+        }
         look
     }
 
@@ -490,6 +500,21 @@ impl App {
                 }
             }
             _ => {}
+        }
+        // Q: the objects nearer to the eye than the edited one, as thin pale lines (their solids are not drawn)
+        if self.edit.is_some() {
+            let mut left = 60000usize;
+            for i in self.fore_objects() {
+                let m = &self.scene.objects[i].mesh;
+                let ls = edit::lines(m);
+                if ls.len() > left {
+                    continue;
+                }
+                left -= ls.len();
+                for l in &ls {
+                    wline(img, &cam, m.positions[l.0 as usize], m.positions[l.1 as usize], [118, 124, 132], false);
+                }
+            }
         }
         // the edit mode: points (1) and lines (2), the selected ones orange, the one under the pointer white
         if let Some(e) = &self.edit {
