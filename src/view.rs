@@ -550,9 +550,15 @@ impl App {
                                 }
                             }
                         }
+                        // (the selected lines thicker in a window: the overlay layer is finer than the cells)
+                        let pen = img.pen;
+                        if k > 1 {
+                            img.pen = (pen * 2).max(2);
+                        }
                         for l in &e.sel.lines {
                             wline(img, &cam, m.positions[l.0 as usize], m.positions[l.1 as usize], ORANGE, false);
                         }
+                        img.pen = pen;
                     }
                     _ => {}
                 }
