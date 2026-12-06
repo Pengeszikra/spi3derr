@@ -3169,6 +3169,7 @@ impl App {
             self.store_mouse(b, x, y, release);
             return;
         }
+        let was = self.mouse;
         self.mouse = Some((x, y));
         if self.vv_mouse(b, release) {
             self.dirty = true;
@@ -3236,6 +3237,12 @@ impl App {
             let h = self.aim_obj();
             if h != self.hover {
                 self.hover = h;
+                self.dirty = true;
+            }
+            // the cursor follows the pointer: a new frame whenever it moved (it was drawn again only when it crossed onto
+            // another object, so over one big object, the globe, it stood and jumped); the picture itself is the last one
+            // (frame_key), only the overlays are drawn again
+            if was != self.mouse || self.gpu {
                 self.dirty = true;
             }
             if self.edit.is_some() {
@@ -3379,6 +3386,24 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("a job did not finish");
+    }
+
+    #[test]
+    fn the_cursor_follows_the_pointer_over_one_object_and_the_picture_is_kept() {
+        let mut a = app("globe");
+        a.draw(120, 44);
+        let x0 = a.pic_rect.0;
+        let mut redrawn = 0;
+        for i in 0..10 {
+            a.dirty = false;
+            a.mouse_ev(35, x0 + 50 + i, 20, false);
+            if a.dirty {
+                redrawn += 1;
+                a.draw(120, 44);
+            }
+        }
+        assert_eq!(redrawn, 10, "every move over the globe draws the cursor again");
+        assert!(a.frame_base.is_some(), "the terminal keeps the picture while only the pointer moves");
     }
 
     #[test]

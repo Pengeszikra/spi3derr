@@ -368,8 +368,9 @@ impl App {
         let near = if self.car.is_some() { 0.05 } else { (self.unit * 0.005).max(1e-5) };
         let cam = Camera::new(self.cam.eye, self.cam.yaw, self.cam.pitch, self.lens(w as f64, h as f64), w * ss, h * ss, near);
         let fcam = cam.scaled(1.0 / ss as f64);
-        // a window: when only the pointer moved (the same view, the same scene) the picture for the pointer is the last one
-        let key = self.gpu.then(|| self.frame_key(w, h)).flatten();
+        // when only the pointer moved (the same view, the same scene, the same sharpness) the picture is the last one: a
+        // window's picture for the pointer, and the terminal's whole picture (the cursor and the overlays go on a copy)
+        let key = self.frame_key(w, h).map(|k| k ^ (ss as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let img = match (key, &self.frame_base) {
             (Some(k), Some((k0, base))) if k == *k0 => base.clone(),
             // a window while the view moves: the GPU draws it; the picture for the pointer waits until the view stands (on a
@@ -465,6 +466,15 @@ impl App {
         }
         (w, h, &self.scene.name, self.scene.objects.len(), self.scene.face_count(), self.edits).hash(&mut s);
         (self.outline, self.scene.light, self.scene.glow, self.scene.background, self.solo, self.player.is_some(), self.sp_lens).hash(&mut s);
+        // (what O makes see-through, and the materials as they stand: the palette's colours and surfaces)
+        for (i, o) in self.scene.objects.iter().enumerate() {
+            if o.ghost {
+                i.hash(&mut s);
+            }
+        }
+        for m in &self.scene.palette {
+            (&m.name, &m.color, m.metal.to_bits(), m.rough.to_bits(), m.alpha.to_bits(), m.emit.to_bits(), m.soft.to_bits()).hash(&mut s);
+        }
         Some(s.finish())
     }
 
