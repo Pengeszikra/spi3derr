@@ -21,14 +21,59 @@ const OVERPASS: [&str; 3] = ["https://overpass-api.de/api/interpreter", "https:/
 const DEM_BASE: &str = "https://copernicus-dem-30m.s3.amazonaws.com";
 pub const MAX_SIDE: f64 = 8000.0;
 
-/// What to fetch: a box in degrees (south, west, north, east) and how to call it.
-#[derive(Clone, Debug, PartialEq)]
+/// What to fetch: a box in degrees (south, west, north, east), how to call it, and how fine (`res`, 1 … 6, 0: the default).
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Req {
     pub s: f64,
     pub w: f64,
     pub n: f64,
     pub e: f64,
     pub label: String,
+    pub res: u8,
+}
+
+/// The resolution levels (`res 1` … `res 6`): the terrain grid's step in metres and its most cells a side. The heights are
+/// Copernicus' ~30 m: a finer grid than that adds no new hills, but follows the surface closer (bilinear between the
+/// samples), drapes the roads closer to it and gives the edit tools more points. 2 is what /area gave before. The most cells a
+/// side keep a big area within about 3 million triangles (a big area at a high level is then coarser than its step).
+pub const RES: [(f64, usize); 6] = [(50.0, 160), (25.0, 320), (12.0, 640), (8.0, 800), (5.0, 1000), (3.0, 1200)];
+pub const RES_DEFAULT: u8 = 2;
+
+impl Req {
+    /// The level in use (1 … 6).
+    pub fn level(&self) -> u8 {
+        if self.res == 0 { RES_DEFAULT } else { self.res.clamp(1, RES.len() as u8) }
+    }
+}
+
+/// "res 3", "res=3", "res3" (also "detail"): the level, taken out of the words.
+pub fn take_res(arg: &str) -> Result<(String, u8), String> {
+    let words: Vec<&str> = arg.split_whitespace().collect();
+    let mut out = vec![];
+    let mut res = 0u8;
+    let mut k = 0;
+    while k < words.len() {
+        let w = words[k].to_lowercase();
+        let key = ["res", "detail"].iter().find(|p| w.starts_with(**p)).copied();
+        if let Some(key) = key {
+            let rest = w[key.len()..].trim_start_matches(['=', ':']);
+            let v = if rest.is_empty() {
+                k += 1;
+                words.get(k).copied().unwrap_or("")
+            } else {
+                rest
+            };
+            let n: u8 = v.parse().map_err(|_| format!("/area: res 1 … {} (the higher, the finer; {RES_DEFAULT} is the default)", RES.len()))?;
+            if n == 0 || n as usize > RES.len() {
+                return Err(format!("/area: res 1 … {} (the higher, the finer; {RES_DEFAULT} is the default)", RES.len()));
+            }
+            res = n;
+        } else {
+            out.push(words[k]);
+        }
+        k += 1;
+    }
+    Ok((out.join(" "), res))
 }
 
 impl Req {
@@ -55,12 +100,17 @@ pub fn parse_size(t: &str) -> Option<f64> {
 pub fn around(lat: f64, lon: f64, side: f64, label: String) -> Req {
     let (ml, mo) = metres_per_degree(lat);
     let (dl, dn) = (side / 2.0 / ml, side / 2.0 / mo);
-    Req { s: lat - dl, w: lon - dn, n: lat + dl, e: lon + dn, label }
+    Req { s: lat - dl, w: lon - dn, n: lat + dl, e: lon + dn, label, res: 0 }
 }
 
 /// /area's words: "47.6475 19.002 [3km]", "47.62 18.95 47.67 19.05" (south west north east), or "Pomáz [3km]".
 /// A name needs Nominatim: `find` looks it up (centre, and its box when no size is given).
 pub fn parse(arg: &str, find: &dyn Fn(&str) -> Result<(f64, f64, Option<[f64; 4]>), String>) -> Result<Req, String> {
+    let (arg, res) = take_res(arg)?;
+    parse_words(&arg, find).map(|r| Req { res, ..r })
+}
+
+fn parse_words(arg: &str, find: &dyn Fn(&str) -> Result<(f64, f64, Option<[f64; 4]>), String>) -> Result<Req, String> {
     let words: Vec<&str> = arg.split_whitespace().collect();
     let nums: Vec<f64> = words.iter().map_while(|w| w.trim_end_matches(',').replace(',', ".").parse::<f64>().ok()).collect();
     let bad = |v: &[f64]| v.iter().any(|x| !x.is_finite());
@@ -77,14 +127,14 @@ pub fn parse(arg: &str, find: &dyn Fn(&str) -> Result<(f64, f64, Option<[f64; 4]
     };
     if nums.len() >= 4 && !bad(&nums[..4]) {
         let (s, w, n, e) = (nums[0], nums[1], nums[2], nums[3]);
-        return check(Req { s, w, n, e, label: format!("{s:.4}, {w:.4} – {n:.4}, {e:.4}") });
+        return check(Req { s, w, n, e, label: format!("{s:.4}, {w:.4} – {n:.4}, {e:.4}"), res: 0 });
     }
     if nums.len() >= 2 && !bad(&nums[..2]) {
         let side = words.get(2).and_then(|w| parse_size(w)).unwrap_or(2000.0);
         return check(around(nums[0], nums[1], side, format!("{:.4}, {:.4} ({})", nums[0], nums[1], side_text(side))));
     }
     if words.is_empty() {
-        return Err("/area 47.6475 19.002 3km · /area Pomáz 2km · /area south west north east".into());
+        return Err("/area 47.6475 19.002 3km · /area Pomáz 2km res 4 · /area south west north east".into());
     }
     // a name, perhaps a size at the end
     let (name, side) = match words.last().and_then(|w| parse_size(w).filter(|_| w.chars().next().is_some_and(|c| c.is_ascii_digit()))) {
@@ -98,7 +148,7 @@ pub fn parse(arg: &str, find: &dyn Fn(&str) -> Result<(f64, f64, Option<[f64; 4]
             // the place's own box, but not bigger than the limit (then round its middle)
             let (ml, mo) = metres_per_degree(lat);
             if (n - s) * ml <= MAX_SIDE && (e - w) * mo <= MAX_SIDE && n > s && e > w {
-                check(Req { s, w, n, e, label: name })
+                check(Req { s, w, n, e, label: name, res: 0 })
             } else {
                 check(around(lat, lon, MAX_SIDE.min(4000.0), format!("{name} (4 km)")))
             }
@@ -688,8 +738,9 @@ pub fn make(r: &Req, osm: &Json, dem: Option<&Dem>, retrieved: &str) -> Scene {
             None => 0.0,
         }
     };
-    // the terrain grid: ~25 m (at most 320 cells a side)
-    let step = ((x1 - x0).max(z1 - z0) / 320.0).max(25.0);
+    // the terrain grid: by the level (res 2: ~25 m, at most 320 cells a side)
+    let (fine, most) = RES[r.level() as usize - 1];
+    let step = ((x1 - x0).max(z1 - z0) / most as f64).max(fine);
     let (nx, nz) = (((x1 - x0) / step).ceil() as usize, ((z1 - z0) / step).ceil() as usize);
     let gx = |i: usize| (x0 + i as f64 * step).min(x1);
     let gz = |j: usize| (z0 + j as f64 * step).min(z1);
@@ -825,7 +876,7 @@ pub fn make(r: &Req, osm: &Json, dem: Option<&Dem>, retrieved: &str) -> Scene {
     s.palette = palette;
     s.objects = objects;
     let terrain = match dem {
-        Some(_) => format!("Copernicus WorldDEM-30 (GLO-30) DSM, ~30 m, Gaussian smoothing sigma 0.65 pixels; heights relative to {base:.1} m at the centre; roads draped onto it, building bases at their lowest corner"),
+        Some(_) => format!("Copernicus WorldDEM-30 (GLO-30) DSM, ~30 m, Gaussian smoothing sigma 0.65 pixels, sampled bilinearly on a {step:.1} m grid (res {}); heights relative to {base:.1} m at the centre; roads draped onto it, building bases at their lowest corner", r.level()),
         None => "Flat (no elevation data).".into(),
     };
     let f = |v: f64| Json::Num((v * 1e6).round() / 1e6);
@@ -842,6 +893,8 @@ pub fn make(r: &Req, osm: &Json, dem: Option<&Dem>, retrieved: &str) -> Scene {
         ("buildings", Json::Num(n_houses as f64)),
         ("roads", Json::Num(n_roads as f64)),
         ("roadCentrelineMetres", Json::Num(road_m.round())),
+        ("resolution", Json::Num(r.level() as f64)),
+        ("terrainGridMetres", Json::Num((step * 10.0).round() / 10.0)),
         ("made", Json::str_of(concat!("spi3derr /area ", env!("CARGO_PKG_VERSION")))),
     ];
     if dem.is_some() {
@@ -872,17 +925,23 @@ pub fn today() -> String {
 /// All of it: OSM and the heights fetched, the model made. A failed elevation download gives a flat model (said in the
 /// metadata and in the answer), a failed OSM download fails.
 pub fn build(r: &Req) -> Result<(Scene, String), String> {
-    let osm = fetch_osm(r)?;
+    // the two sources on their own: the terrain comes also where nothing is mapped or OpenStreetMap does not answer
+    let (osm, osm_note) = match fetch_osm(r) {
+        Ok(j) if j.get("elements").arr().is_empty() => (j, " (no roads or buildings mapped here: the terrain only)".to_string()),
+        Ok(j) => (j, String::new()),
+        Err(e) => (Json::obj_from(vec![("elements", Json::Arr(vec![]))]), format!(" (no OpenStreetMap: {e}; the terrain only)")),
+    };
     let (dem, note) = match fetch_dem(r) {
         Ok(mut d) => {
             d.smooth(0.65);
             (Some(d), String::new())
         }
+        Err(e) if !osm_note.is_empty() => return Err(format!("neither roads and buildings nor heights here{osm_note}; {e}")),
         Err(e) => (None, format!(" (flat: {e})")),
     };
-    crate::progress::step("the model: terrain, roads, buildings");
+    crate::progress::step(format!("the model: terrain (res {}), roads, buildings", r.level()));
     let s = make(r, &osm, dem.as_ref(), &today());
-    Ok((s, note))
+    Ok((s, format!("{osm_note}{note}")))
 }
 
 #[cfg(test)]
@@ -902,7 +961,7 @@ mod tests {
         assert!((t.origin.0 - 19.0).abs() < 1e-12 && (t.origin.1 - 48.0).abs() < 1e-12);
         // a box inside it: pixel (col, row) = 100 + 0.5 col + 0.25 row + the hill
         let px = 1.0 / 3600.0;
-        let r = Req { s: 48.0 - 90.0 * px, w: 19.0 + 10.0 * px, n: 48.0 - 30.0 * px, e: 19.0 + 100.0 * px, label: "t".into() };
+        let r = Req { s: 48.0 - 90.0 * px, w: 19.0 + 10.0 * px, n: 48.0 - 30.0 * px, e: 19.0 + 100.0 * px, label: "t".into(), res: 0 };
         let d = dem_from_tiff(&mut read, &r).unwrap();
         let want = |c: f64, rr: f64| 100.0 + 0.5 * c + 0.25 * rr + 20.0 * (-((c - 60.0).powi(2) + (rr - 60.0).powi(2)) / 400.0).exp();
         for (c, rr) in [(10.0, 30.0), (70.0, 64.0), (99.0, 89.0), (63.0, 63.0), (64.0, 64.0)] {
@@ -911,6 +970,38 @@ mod tests {
             let h = d.at(lat, lon);
             assert!((h - want(c, rr)).abs() < 1e-3, "{c},{rr}: {h} vs {}", want(c, rr));
         }
+    }
+
+    #[test]
+    fn res_is_taken_out_of_the_words() {
+        let none = |_: &str| -> Result<(f64, f64, Option<[f64; 4]>), String> { Err("offline".into()) };
+        assert_eq!(parse("47.6475 19.002 3km res 4", &none).unwrap().res, 4);
+        assert_eq!(parse("res=5 47.6475 19.002", &none).unwrap().level(), 5);
+        assert_eq!(parse("47.6475 19.002 detail3", &none).unwrap().level(), 3);
+        assert_eq!(parse("47.6475 19.002", &none).unwrap().level(), RES_DEFAULT);
+        assert!(parse("47.6475 19.002 res 9", &none).unwrap_err().contains("res 1"));
+        let pomaz = |_: &str| -> Result<(f64, f64, Option<[f64; 4]>), String> { Ok((47.6475, 19.002, None)) };
+        let r = parse("Pomáz 2km res 3", &pomaz).unwrap();
+        assert_eq!((r.level(), r.label.as_str()), (3, "Pomáz (2 km)"));
+    }
+
+    #[test]
+    fn no_roads_or_buildings_still_give_the_terrain_and_a_higher_res_a_finer_one() {
+        let mut read = file_reader("testdata/area/dem.tif");
+        let px = 1.0 / 3600.0;
+        let mut d = dem_from_tiff(&mut read, &Req { s: 48.0 - 119.0 * px, w: 19.0, n: 48.0, e: 19.0 + 119.0 * px, ..Default::default() }).unwrap();
+        d.smooth(0.65);
+        let empty = Json::obj_from(vec![("elements", Json::Arr(vec![]))]);
+        let faces = |res: u8| {
+            let r = Req { res, ..around(47.99, 19.01, 600.0, "t".into()) };
+            let s = make(&r, &empty, Some(&d), "2026-12-06");
+            assert!(s.objects.iter().all(|o| o.name.starts_with("Terrain")), "only terrain");
+            (s.objects.iter().map(|o| o.mesh.faces.len()).sum::<usize>(), s.metadata.unwrap().get("terrainGridMetres").f(0.0))
+        };
+        let (f2, g2) = faces(0);
+        let (f4, g4) = faces(4);
+        assert!(f2 > 0 && f4 > f2 * 4, "{f2} {f4}");
+        assert!(g4 < g2, "{g2} {g4}");
     }
 
     #[test]
@@ -943,7 +1034,7 @@ mod tests {
         }
         let bytes: Vec<u8> = (0..bits.len() / 8).map(|i| u8::from_str_radix(&bits[i * 8..i * 8 + 8], 2).unwrap()).collect();
         assert_eq!(lzw(&bytes, 100).unwrap(), b"TOBEORNOT");
-        assert_eq!(dem_tiles(&Req { s: 47.6, w: 18.95, n: 47.7, e: 19.06, label: String::new() }), vec!["Copernicus_DSM_COG_10_N47_00_E018_00_DEM", "Copernicus_DSM_COG_10_N47_00_E019_00_DEM"]);
+        assert_eq!(dem_tiles(&Req { s: 47.6, w: 18.95, n: 47.7, e: 19.06, label: String::new(), res: 0 }), vec!["Copernicus_DSM_COG_10_N47_00_E018_00_DEM", "Copernicus_DSM_COG_10_N47_00_E019_00_DEM"]);
         assert!(overpass_query(&r).contains("way[\"building\"]") && overpass_query(&r).ends_with("out geom;"));
     }
 
@@ -953,7 +1044,7 @@ mod tests {
         let px = 1.0 / 3600.0;
         let r = around(47.99, 19.01, 600.0, "test".into());
         let mut read = file_reader("testdata/area/dem.tif");
-        let full = Req { s: 48.0 - 119.0 * px, w: 19.0, n: 48.0, e: 19.0 + 119.0 * px, label: String::new() };
+        let full = Req { s: 48.0 - 119.0 * px, w: 19.0, n: 48.0, e: 19.0 + 119.0 * px, label: String::new(), res: 0 };
         let mut d = dem_from_tiff(&mut read, &full).unwrap();
         d.smooth(0.65);
         let s = make(&r, &osm, Some(&d), "2026-12-02");

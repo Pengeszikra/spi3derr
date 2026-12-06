@@ -2292,8 +2292,9 @@ impl App {
                 Job::Area(Ok((s, said))) => {
                     let m = s.metadata.clone().unwrap_or(crate::json::Json::Null);
                     let (b, r) = (m.get("buildings").f(0.0), m.get("roads").f(0.0));
+                    let (lv, gm) = (m.get("resolution").f(2.0), m.get("terrainGridMetres").f(0.0));
                     self.take_scene(s, false);
-                    self.note(format!("/area: {b:.0} buildings, {r:.0} roads{said} · © OpenStreetMap, Copernicus DEM · /w name.3draft saves it · /drive-car"));
+                    self.note(format!("/area: {b:.0} buildings, {r:.0} roads, terrain res {lv:.0} ({gm} m){said} · © OpenStreetMap, Copernicus DEM · /w name.3draft saves it · /drive-car"));
                 }
                 Job::Area(Err(e)) => self.note(format!("/area: {e}")),
                 Job::ImportFound { words, found, browse } => {
@@ -2660,7 +2661,7 @@ impl App {
             "import" | "imp" => self.import_command(&arg),
             "area" => {
                 if arg.trim().is_empty() {
-                    return self.note("/area 47.6475 19.002 3km · /area Pomáz 2km · /area south west north east (at most 8 km a side; OpenStreetMap + Copernicus DEM)");
+                    return self.note("/area 47.6475 19.002 3km · /area Pomáz 2km res 4 · /area south west north east (at most 8 km a side; res 1 … 6: the higher, the finer, 2 the default; OpenStreetMap + Copernicus DEM)");
                 }
                 let words = arg.trim().to_string();
                 self.spawn(format!("/area {words}"), move || Job::Area(crate::area::parse(&words, &crate::area::nominatim).and_then(|r| crate::area::build(&r))));

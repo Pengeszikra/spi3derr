@@ -54,7 +54,7 @@ OmniMod (Kenney + KayKit), 3DAssets.dev and Grab3D in the list, Enter puts one d
 Protein Data Bank. Geometry and colours only (a texture's colours become face colours); each object keeps its source and
 licence. MCP: `search_assets`, `import_asset`.
 
-**A real place as a model.** `/area Pomáz 2km` (or a latitude and longitude, or a box): the terrain from the Copernicus
+**A real place as a model.** `/area Pomáz 2km` (or a latitude and longitude, or a box; `res 1` … `6` for a coarser or finer terrain, 2 the default; where nothing is mapped, the terrain alone): the terrain from the Copernicus
 DEM, the roads and the buildings from OpenStreetMap, without AI, the same every time. The metadata names the sources.
 
 **Drive, fog, sky.** `/drive-car` (arrows, Space, Esc), `/fog 2k`, `/bg dusk`.
