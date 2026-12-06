@@ -93,7 +93,7 @@ fn line(img: &mut Image, a: (f64, f64, f64), b: (f64, f64, f64), c: [u8; 3], dep
 }
 
 /// A world line, cut at the near plane.
-fn wline(img: &mut Image, cam: &Camera, a: V3, b: V3, c: [u8; 3], depth: bool) {
+pub(crate) fn wline(img: &mut Image, cam: &Camera, a: V3, b: V3, c: [u8; 3], depth: bool) {
     let (mut va, mut vb) = (cam.to_view(a), cam.to_view(b));
     if va[2] < cam.near && vb[2] < cam.near {
         return;
@@ -572,6 +572,8 @@ impl App {
                 }
             }
         }
+        // VV: the sketch, the preview, the virtual sphere
+        self.vv_marks(&mut fr.img, &cam);
         self.over_put(fr, k);
         // a tool: the ring of a turn, the axis of a move or a sizing
         if let Some(t) = self.tool.clone() {

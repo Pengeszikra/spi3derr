@@ -8,6 +8,8 @@ pub mod edit;
 pub mod galaxy;
 pub mod help;
 pub mod hud;
+pub mod vv;
+pub mod vv_mode;
 pub mod import;
 pub mod inflate;
 #[allow(dead_code)]

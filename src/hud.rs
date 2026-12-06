@@ -259,6 +259,9 @@ impl App {
         if self.target.is_some() {
             v.push(("T".into(), [59, 201, 219]));
         }
+        if self.vv.on {
+            v.push(("VV".into(), [255, 146, 43]));
+        }
         if let Some(t) = &self.tool {
             let s = match t.kind {
                 Kind::Grab => "G",

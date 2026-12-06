@@ -54,6 +54,8 @@ OmniMod (Kenney + KayKit), 3DAssets.dev and Grab3D in the list, Enter puts one d
 Protein Data Bank. Geometry and colours only (a texture's colours become face colours); each object keeps its source and
 licence. MCP: `search_assets`, `import_asset`.
 
+**VV, the vector sketch.** V V (or `/vv`): loose strokes on an object or on a virtual sphere, a click inside a closed shape fills it with quads only (Spider Paint's VV in Rust: `src/vv.rs`, the same counts as its tests), Enter keeps it.
+
 **A real place as a model.** `/area Pomáz 2km` (or a latitude and longitude, or a box; `res 1` … `6` for a coarser or finer terrain, 2 the default; where nothing is mapped, the terrain alone): the terrain from the Copernicus
 DEM, the roads and the buildings from OpenStreetMap, without AI, the same every time. The metadata names the sources.
 

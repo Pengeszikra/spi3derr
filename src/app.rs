@@ -353,6 +353,8 @@ pub struct App {
     job_tick: u64,
     /// the HUD (/hud): the sticks, the round keys, the modes (off in the terminal at the start; spi3desker turns it on)
     pub hud: crate::hud::Hud,
+    /// VV, the vector sketch (V V, /vv): its strokes, the preview, the virtual sphere
+    pub vv: crate::vv_mode::Vv,
 }
 
 /// Spider Paint's speed of a level (index.html pace): 1, 2.7, 5.6, 10.6 … for levels 1, 2, 3, 4 (the sign kept).
@@ -450,6 +452,7 @@ impl App {
             jobs: vec![],
             job_tick: 0,
             hud: Default::default(),
+            vv: Default::default(),
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         if let Some(e) = a.scene.edges {
@@ -2519,6 +2522,10 @@ impl App {
                 } else {
                     format!("{}.3draft", self.scene.name.replace([' ', '/'], "-"))
                 };
+                self.scene.vv_sketch = self.vv_json(); // (the VV sketch goes with the scene)
+                if self.scene.objects.is_empty() && self.scene.vv_sketch.is_none() && self.scene.sky.is_none() {
+                    return self.note("nothing to save: the scene is empty");
+                }
                 match self.scene.save(&path) {
                     Ok(n) => {
                         self.scene.file = Some(path.clone());
@@ -2558,6 +2565,8 @@ impl App {
                 self.dirty = true;
             }
             "hud" => self.hud_command(&arg),
+            "vv" => self.vv_command(&arg),
+            "sketch" => self.sketch_command(&arg),
             "outline" | "edges" => {
                 self.outline = match arg.as_str() {
                     "on" => true,
@@ -2784,6 +2793,10 @@ impl App {
         self.player = s.story.clone().map(|story| Player { story, t: 0.0, playing: true, speed: 1.0, cam: true, last_cam: None, shown: None });
         let info = if let Some(sky) = &s.sky { format!("{}: {} sky objects (seen from its start)", s.name, sky.points.iter().filter(|p| !p.name.is_empty()).count()) } else { format!("{}: {} objects, {} faces", s.name, s.objects.len(), s.face_count()) };
         self.scene = s;
+        self.vv_clear();
+        if let Some(j) = self.scene.vv_sketch.clone() {
+            self.vv_load(&j); // the sketch it brings
+        }
         self.ship = self.scene.sky.as_ref().map(|_| Ship::new());
         if let Some(e) = self.scene.edges {
             self.outline = e;
@@ -2995,6 +3008,9 @@ impl App {
                 return;
             }
         }
+        if self.edit.is_none() && self.vv_key(k) {
+            return;
+        }
         let objects_selected = !self.sel.is_empty();
         match k {
             Key::Enter => self.line = Line::Prompt { text: String::new(), hist: None },
@@ -3154,6 +3170,10 @@ impl App {
             return;
         }
         self.mouse = Some((x, y));
+        if self.vv_mouse(b, release) {
+            self.dirty = true;
+            return;
+        }
         if self.store_open && !motion && !release {
             self.store_focus = false;
         }
