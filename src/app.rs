@@ -351,6 +351,8 @@ pub struct App {
     /// the background jobs, each with how far it is (the bottom line shows it)
     jobs: Vec<(Receiver<Job>, crate::progress::Shared)>,
     job_tick: u64,
+    /// the HUD (/hud): the sticks, the round keys, the modes (off in the terminal at the start; spi3desker turns it on)
+    pub hud: crate::hud::Hud,
 }
 
 /// Spider Paint's speed of a level (index.html pace): 1, 2.7, 5.6, 10.6 … for levels 1, 2, 3, 4 (the sign kept).
@@ -447,6 +449,7 @@ impl App {
             drag_fine: None,
             jobs: vec![],
             job_tick: 0,
+            hud: Default::default(),
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         if let Some(e) = a.scene.edges {
@@ -600,6 +603,11 @@ impl App {
 
     /// Time passes: the camera flies with its speed (round the target when there is one).
     pub fn tick(&mut self, dt: f64) -> bool {
+        let hud = self.hud_tick(dt);
+        self.tick_world(dt) || hud
+    }
+
+    fn tick_world(&mut self, dt: f64) -> bool {
         if self.ship.is_some() && self.car.is_none() && self.player.is_none() {
             let target = self.target.and_then(|t| self.tgt_body(t));
             let empty = vec![];
@@ -2548,6 +2556,7 @@ impl App {
                 self.vel = [0.0; 3];
                 self.dirty = true;
             }
+            "hud" => self.hud_command(&arg),
             "outline" | "edges" => {
                 self.outline = match arg.as_str() {
                     "on" => true,
@@ -3130,6 +3139,10 @@ impl App {
             } else if !motion && !release && button == 0 && y == 0 {
                 self.help.click(x);
             }
+            self.dirty = true;
+            return;
+        }
+        if self.hud_mouse(b, x, y, release) {
             self.dirty = true;
             return;
         }
@@ -3895,6 +3908,47 @@ mod tests {
         let s = Store::open(Some(dir.clone()));
         assert!(s.items.iter().any(|i| i.id == id && i.used >= 1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_hud_sticks_fly_and_its_keys_press() {
+        let mut a = app("globe");
+        a.command("/hud");
+        assert!(a.hud.on);
+        a.draw(120, 40);
+        let l = a.hud_layout();
+        let at = |cx: f64, cy: f64| (cx.floor() as usize, cy.floor() as usize);
+        // the left stick pushed up: forward, let go: stops
+        let s = l.sticks[0];
+        let (x, y) = at(s.cx, s.cy - s.r / 2.0 * 0.9);
+        a.mouse_ev(0, x, y, false);
+        assert!(a.vel[2] > 0.0 && a.vel[0].abs() < 1e-9, "{:?}", a.vel);
+        a.mouse_ev(0, x, y, true);
+        assert_eq!(a.vel, [0.0, 0.0, 0.0]);
+        // the right stick up: up
+        let s = l.sticks[1];
+        let (x, y) = at(s.cx, s.cy - s.r / 2.0 * 0.9);
+        a.mouse_ev(0, x, y, false);
+        assert!(a.vel[1] > 0.0);
+        a.mouse_ev(0, x, y, true);
+        // a round key: Q edits (the globe under the cross)
+        let q = l.keys.iter().find(|k| k.label == "Q").unwrap().ring;
+        let (x, y) = at(q.cx, q.cy);
+        a.mouse_ev(0, x, y, false);
+        a.mouse_ev(0, x, y, true);
+        assert!(a.edit.is_some(), "Q from the HUD edits");
+        assert!(a.hud_modes().iter().any(|(m, _)| m == "Q"));
+        let g = a.draw(120, 40);
+        let row: String = (0..g.w).map(|x| g.get(x, 1).ch).collect();
+        assert!(row.contains(" Q ") && row.contains("[enter]") && row.contains("[zen]"), "{row}");
+        // [enter] opens the Enter box
+        let e = &l.top[1];
+        a.mouse_ev(0, e.x + 2, e.y, false);
+        a.mouse_ev(0, e.x + 2, e.y, true);
+        assert!(matches!(a.line, Line::Prompt { .. }));
+        a.key(Key::Esc);
+        a.command("/hud off");
+        assert!(!a.hud.on);
     }
 
     #[test]

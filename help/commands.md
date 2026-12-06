@@ -31,6 +31,7 @@ line shows only while it is in use (the box, a message, help); the status line s
 | `/bgcolor #rrggbb`, `/bg #abc` | **The background colour** behind the scene: a colour, or `sky` `dusk` `night` `paper`, or `theme` (the terminal's dark ground). Black while the light is off (L). Saved in the scene's `view.background` |
 | `/mcp` | Whether this spi3derr listens for an AI (127.0.0.1:7373): see [MCP](mcp.md) |
 | `/outline [on\|off]` | The edge lines (off at the start, as in spider-paint) |
+| `/hud [on\|off]` | The HUD, as Spider Paint's: see-through rims in an ink that shows on the background. Two sticks at the bottom (left: W A S D, right: R F up and down, sideways turns the view; levels as a controller's, not key presses), the round keys between them (esc U tab V Q 0 t spc), zen and enter at the top right, the modes that are on as letters on colours at the top left (Q 1 2 3 T G R S / P 7 CAR), the first materials on the right (a click paints the face under the cross, a double click the whole object; … the palette). Off in the terminal at the start; spi3desker starts with it |
 | `/store …`, `/keep name #tag` | The [store](store.md) |
 | `/md file` | Show a markdown (or code) file in the help panel |
 | `/help [word]` | This help; with a word: where it is first said |

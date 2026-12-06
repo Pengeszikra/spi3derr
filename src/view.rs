@@ -254,6 +254,7 @@ impl App {
         if !self.zen {
             self.status_line(&mut g, sw, 0);
         }
+        self.hud_text(&mut g, sw);
         if self.picker.is_some() {
             self.picker_panel(&mut g, cols, rows - 1);
         }
@@ -414,6 +415,13 @@ impl App {
         }
         self.frame = Some(Frame { img, cam: fcam, x0 });
         self.overlays();
+        // the HUD's rims, on the same layer as the overlays
+        if self.hud.on {
+            let k = if self.gpu && self.over_frame.is_some() { self.over_k.max(1) } else { 1 };
+            let mut fr = self.over_take(k);
+            self.hud_rims(&mut fr.img);
+            self.over_put(fr, k);
+        }
         if let Some(of) = self.over_frame.take() {
             // only the box the overlays drew in goes to the window
             let t = of.img.touched;
