@@ -63,10 +63,11 @@ pub struct Vv {
 }
 
 impl App {
+    /// What VV says is not shown (as Spider Paint's VV, it has no help text on the screen): only the tests read it, and
+    /// a /vv command answers with it.
     fn vv_say(&mut self, s: impl Into<String>) {
-        let s = s.into();
-        self.vv.said = s.clone();
-        self.note(s);
+        self.vv.said = s.into();
+        self.dirty = true;
     }
 
     /// The sphere round the target (or the view's middle): where a stroke beside the objects lies.
@@ -150,7 +151,7 @@ impl App {
         if !on {
             self.vv.preview = None;
         }
-        self.vv_say(if on { "VV: draw (left drag) on an object or round it; a click inside a closed shape fills it, Enter keeps, Esc drops; V V or /vv: off" } else { "VV: off (the sketch stays; /vv clear forgets it)" });
+        self.vv_say(if on { "VV: on" } else { "VV: off" });
     }
 
     /// The keys VV takes (outside the edit mode). True: taken.
@@ -458,7 +459,8 @@ impl App {
             }
             _ => self.vv_say("VV: /vv [on | off | clear | tol <x> | cell <x> | radius <r> | sphere | extrude <d> [radial | normal | directional] | extrude off]"),
         }
-        self.dirty = true;
+        let said = self.vv.said.clone();
+        self.note(said); // (the answer to the command typed)
     }
 
     /// /sketch on | off: the sketch shown or hidden (hidden it stays and is saved).
