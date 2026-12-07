@@ -3008,6 +3008,15 @@ impl App {
         if self.palette_open && self.palette_key(k) {
             return;
         }
+        // the arrows are W A S D in the view (as Shift's W A S D: flying, also in the edit mode, where w a s d are edit keys);
+        // in the lists, the Enter box, the help and a tool's nudges (above) they stay arrows
+        let k = match k {
+            Key::Up | Key::ShiftUp => Key::Char('W'),
+            Key::Down | Key::ShiftDown => Key::Char('S'),
+            Key::Left | Key::ShiftLeft => Key::Char('A'),
+            Key::Right | Key::ShiftRight => Key::Char('D'),
+            _ => k,
+        };
         if self.edit.is_some() {
             if self.edit_key(k) {
                 self.last_key = Some((k, Instant::now()));
@@ -4125,6 +4134,18 @@ mod tests {
         // and both are saved in the scene's view
         let back = Scene::from_json(&crate::json::parse(&crate::json::stringify(&a.scene.to_json(), false)).unwrap(), "x").unwrap();
         assert_eq!((back.background, back.fog), (Some([255, 0, 0]), 2000.0));
+    }
+
+    #[test]
+    fn the_arrows_are_wasd_in_the_view() {
+        let mut a = app("bridge");
+        let mut b = app("bridge");
+        a.key(Key::Up);
+        a.key(Key::Left);
+        b.key(Key::Char('W'));
+        b.key(Key::Char('A'));
+        assert_eq!(a.vel, b.vel);
+        assert!(a.vel != [0.0; 3]);
     }
 
     #[test]

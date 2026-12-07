@@ -17,7 +17,7 @@ spi3derr UP-Explorer-deployed  # any scene of the model library, or a .3draft fi
 
 ## What it does
 
-**Fly and target.** W A S D R F are speed steps, the arrows and a drag turn, **T** / **Tab** pick a target and orbit it.
+**Fly and target.** W A S D R F are speed steps (the arrows are W A S D), a drag turns, **T** / **Tab** pick a target and orbit it.
 The cursor lies **on the surface** under the pointer, see-through ones too (the sea); **O** lets the pointer through an
 object.
 

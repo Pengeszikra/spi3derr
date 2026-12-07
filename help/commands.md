@@ -18,7 +18,7 @@ A **story** (`/l story`, the stories of the model library, or a Spider Build fil
 
 ### `/seek seconds`, `/chapter [n]`
 
-The story: go to a moment; go to chapter n (`/chapter` alone lists them). **← →** the chapter before / after, **Home** / **End** the beginning / the end
+The story: go to a moment; go to chapter n (`/chapter` alone lists them). **Home** / **End** the beginning / the end (the arrows fly, as W A S D)
 
 ### `/cam`
 

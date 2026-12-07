@@ -100,9 +100,13 @@ Let go of the target, keep the speed
 
 Stop
 
-### a drag, the arrows
+### a drag
 
 Turn the ship (the turn towards the target stops)
+
+### the arrows
+
+The same as W A S D: ↑ W, ↓ S, ← A, → D (in the edit mode too, where they fly as Shift+W A S D does); in the lists, the Enter box, the help and a tool (move, turn, size) they stay arrows
 
 The status line reads as Spider Paint's: 🚀 the speed the levels ask for, the levels (forward·side·up), v the real speed
 (the braking included), ω how fast the view turns, and the target with its distance, in ly, AU or km.
