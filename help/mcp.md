@@ -105,3 +105,8 @@ Put one down, its foot at `at`: `source` + `id` (from search_assets), or `query`
 
 `SPI3DERR_MCP_PORT=7374` gives another port (to both: the open spi3derr and the server's settings, as `env`). A second
 spi3derr finds the port taken and does not listen: `/mcp` says so.
+
+## Modeling skills
+
+Thirteen modeling skills are built in (low-poly, hard-surface, architectural, organic, character, reference, scene composition, scientific, procedural, face materials, mesh topology, scale and proportions, geometry validation), so an AI models better than with the bare tools. It gets them three ways: the read-only `modeling_skill` tool (no name: the list; a name: the skill), the resources `skill://<name>`, and the prompts `<name>` (argument `brief`; VS Code Copilot shows them as `/mcp.spi3derr.<name>`). The server's instructions ask it to read the fitting one before modeling and to end with `geometry-validation`. The files: `skills/<name>/SKILL.md`.
+

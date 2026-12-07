@@ -1,7 +1,7 @@
 [package]
 name = "spi3derr"
 # the 3Draft / Spider-Paint date scheme (YY.M.DNNN): 26.11.30001 = 26.11.30.001
-version = "26.12.7003"
+version = "26.12.7004"
 edition = "2021"
 description = "spi3der in Rust: a dependency-free 3D workshop for 3Draft scenes in the terminal (a desktop program next)"
 license = "MIT"
@@ -11,7 +11,7 @@ homepage = "https://tuskek-gyokerek.petervivo.chatgpt.site/"
 readme = "README.md"
 keywords = ["3d", "terminal", "3draft", "spider-paint", "modeling"]
 categories = ["command-line-utilities", "graphics"]
-include = ["src/**", "models/**", "help/**", "Cargo.toml", "README.md", "LICENSE", "DISCLAIMER.md", "DISCLAIMER.hu.md"]
+include = ["src/**", "models/**", "help/**", "skills/**", "Cargo.toml", "README.md", "MODELING-SKILLS.md", "LICENSE", "DISCLAIMER.md", "DISCLAIMER.hu.md"]
 
 [dependencies]
 

@@ -28,6 +28,7 @@ pub mod progress;
 #[allow(dead_code)]
 pub mod render;
 pub mod scene;
+pub mod skills;
 pub mod ship;
 pub mod store;
 pub mod story;

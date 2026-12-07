@@ -47,6 +47,8 @@ spi3derr open in your terminal, live (or a scene of its own when none is open). 
 `{"servers": {"spi3derr": {"type": "stdio", "command": "spi3derr", "args": ["--mcp"]}}}`; Claude Code:
 `claude mcp add spi3derr -- spi3derr --mcp`. Tools: `state`, `command` (any slash command), `add_box`, `add_mesh`,
 `transform`, `recolor`, `remove`, `camera`, `air`, `render` (a PNG), `save`, `search_assets`, `import_asset`. See `?` → MCP.
+**Modeling skills** built in, so the AI models better: the `modeling_skill` tool, the `skill://` resources and the prompts
+(13 skills: low-poly, hard-surface, architecture, organic, characters, …, geometry validation), [MODELING-SKILLS.md](MODELING-SKILLS.md).
 
 **Free models.** `/import chair`, `/import spaceship --max 500`, `/import tree --source kaykit`: the low-poly CC0 models of
 OmniMod (Kenney + KayKit), 3DAssets.dev and Grab3D in the list, Enter puts one down at the cross (M puts down more);

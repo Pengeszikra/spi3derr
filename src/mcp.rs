@@ -463,7 +463,50 @@ pub fn tools() -> Json {
         tool("search_assets", "Search free, key-free 3D model libraries: omnimod (about 6000 low-poly CC0 Kenney + KayKit models; kenney / kaykit pick one), 3dassets (3DAssets.dev, CC0 GLB), grab3d (Grab3D, CC0 GLB), polyhaven (only with source: polyhaven). Low-poly first; an unknown triangle count is null, never 0. Then import_asset { source, id }.", r#"{"query":{"type":"string"},"maxTriangles":{"type":"integer"},"source":{"type":"string"},"limit":{"type":"integer"}}"#, &["query"]),
         tool("import_asset", "Put a free model into the scene as ordinary objects (one a part, a group when there are several), its foot at `at`: source + id from search_assets, or query (+ max_triangles: the best match), or url (OBJ + MTL, glTF, GLB, STL, PLY), or pdb (a Protein Data Bank id: real atoms and bonds, 1 unit = 1 nm). Geometry and material colours only; a textured model's faces take the texture's colours. copies: [{at, rotate_y}] puts more of it down. Every object keeps its source and licence (asset).", &format!(r#"{{"source":{{"type":"string"}},"id":{{"type":"string"}},"query":{{"type":"string"}},"max_triangles":{{"type":"integer"}},"url":{{"type":"string"}},"pdb":{{"type":"string"}},"name":{{"type":"string"}},"at":{v3},"rotate_y":{{"type":"number"}},"scale":{{"type":"number"}},"height":{{"type":"number"}},"copies":{{"type":"array","items":{{"type":"object"}}}}}}"#), &[]),
         tool("save", "Save the scene as a .3draft file in spi3derr's folder (/l file opens it).", r#"{"file":{"type":"string"}}"#, &["file"]),
+        tool("modeling_skill", "How to model a kind of thing well here: the workflow and checks of a modeling skill. Call it before modeling (no name: the list; name: one skill), e.g. low-poly-modeling for a stylized prop, hard-surface-modeling for a machine or furniture, architectural-modeling for a building, character-modeling for a figure, and geometry-validation at the end. Read-only.", &skill_props(), &[]),
     ])
+}
+
+fn skill_props() -> String {
+    let names: Vec<String> = crate::skills::SKILLS.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+    format!(r#"{{"name":{{"type":"string","description":"the skill (no name: the list)","enum":[{}]}}}}"#, names.join(","))
+}
+
+fn text_result(text: &str, error: bool) -> Json {
+    let mut v = vec![("content", Json::Arr(vec![Json::obj_from(vec![("type", Json::str_of("text")), ("text", Json::str_of(text))])]))];
+    if error {
+        v.push(("isError", Json::Bool(true)));
+    }
+    Json::obj_from(v)
+}
+
+/// the modeling skills as MCP resources / prompts (src/skills.rs)
+fn skill_resources() -> Json {
+    Json::Arr(
+        crate::skills::SKILLS
+            .iter()
+            .map(|(n, t)| {
+                Json::obj_from(vec![
+                    ("uri", Json::Str(format!("skill://{n}"))),
+                    ("name", Json::Str(format!("Modeling skill: {n}"))),
+                    ("description", Json::str_of(crate::skills::description(t))),
+                    ("mimeType", Json::str_of("text/markdown")),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn skill_prompts() -> Json {
+    Json::Arr(
+        crate::skills::SKILLS
+            .iter()
+            .map(|(n, t)| {
+                let brief = Json::obj_from(vec![("name", Json::str_of("brief")), ("description", Json::str_of("what to model (optional)")), ("required", Json::Bool(false))]);
+                Json::obj_from(vec![("name", Json::str_of(n)), ("description", Json::str_of(crate::skills::description(t))), ("arguments", Json::Arr(vec![brief]))])
+            })
+            .collect(),
+    )
 }
 
 fn reply(id: &Json, result: Json) -> String {
@@ -509,14 +552,24 @@ pub fn serve(scene_arg: Option<String>) -> i32 {
                     &id,
                     Json::obj_from(vec![
                         ("protocolVersion", Json::Str(pv)),
-                        ("capabilities", Json::obj_from(vec![("tools", Json::obj_from(vec![]))])),
+                        ("capabilities", Json::obj_from(vec![("tools", Json::obj_from(vec![])), ("resources", Json::obj_from(vec![])), ("prompts", Json::obj_from(vec![]))])),
                         ("serverInfo", Json::obj_from(vec![("name", Json::str_of("spi3derr")), ("version", Json::str_of(env!("CARGO_PKG_VERSION")))])),
-                        ("instructions", Json::str_of(INSTRUCTIONS)),
+                        ("instructions", Json::Str(format!("{INSTRUCTIONS}{}", crate::skills::NOTE))),
                     ]),
                 )
             }
             "ping" => reply(&id, Json::obj_from(vec![])),
             "tools/list" => reply(&id, Json::obj_from(vec![("tools", tools())])),
+            "tools/call" if msg.get("params").get("name").str() == Some("modeling_skill") => {
+                // the modeling skills are built in: no scene needed
+                match msg.get("params").get("arguments").get("name").str() {
+                    None | Some("") => reply(&id, text_result(&crate::skills::list(), false)),
+                    Some(n) => match crate::skills::text(n) {
+                        Some(t) => reply(&id, text_result(&t, false)),
+                        None => reply(&id, text_result(&format!("no skill \"{n}\". {}", crate::skills::list()), true)),
+                    },
+                }
+            }
             "tools/call" => {
                 let p = msg.get("params");
                 let call = json::stringify(&Json::obj_from(vec![("name", p.get("name").clone()), ("arguments", p.get("arguments").clone())]), false);
@@ -541,8 +594,29 @@ pub fn serve(scene_arg: Option<String>) -> i32 {
                     Err(_) => rpc_error(&id, -32603.0, "bad answer from spi3derr"),
                 }
             }
-            "resources/list" => reply(&id, Json::obj_from(vec![("resources", Json::Arr(vec![]))])),
-            "prompts/list" => reply(&id, Json::obj_from(vec![("prompts", Json::Arr(vec![]))])),
+            "resources/list" => reply(&id, Json::obj_from(vec![("resources", skill_resources())])),
+            "resources/read" => {
+                let uri = msg.get("params").get("uri").str().unwrap_or("").to_string();
+                match uri.strip_prefix("skill://").and_then(crate::skills::text) {
+                    Some(t) => reply(&id, Json::obj_from(vec![("contents", Json::Arr(vec![Json::obj_from(vec![("uri", Json::Str(uri)), ("mimeType", Json::str_of("text/markdown")), ("text", Json::Str(t))])]))])),
+                    None => rpc_error(&id, -32002.0, "resource not found"),
+                }
+            }
+            "prompts/list" => reply(&id, Json::obj_from(vec![("prompts", skill_prompts())])),
+            "prompts/get" => {
+                let p = msg.get("params");
+                let name = p.get("name").str().unwrap_or("").to_string();
+                let brief = p.get("arguments").get("brief").str().unwrap_or("").trim().to_string();
+                match crate::skills::text(&name) {
+                    Some(t) => {
+                        let ask = if brief.is_empty() { " for the next model".to_string() } else { format!(" to model: {brief}") };
+                        let text = format!("{t}\n\nFollow this skill{ask}. Use the 3D tools of this server.");
+                        let msg = Json::obj_from(vec![("role", Json::str_of("user")), ("content", Json::obj_from(vec![("type", Json::str_of("text")), ("text", Json::Str(text))]))]);
+                        reply(&id, Json::obj_from(vec![("messages", Json::Arr(vec![msg]))]))
+                    }
+                    None => rpc_error(&id, -32602.0, &format!("no prompt: {name}")),
+                }
+            }
             _ => rpc_error(&id, -32601.0, &format!("no method {method}")),
         };
         if writeln!(out, "{r}").and_then(|_| out.flush()).is_err() {
