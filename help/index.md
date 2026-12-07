@@ -17,6 +17,7 @@ in the store, and read this help (or any markdown file) in colour.
 - [Commands (Enter, then /)](commands.md)
 - [MCP: an AI builds in spi3derr](mcp.md)
 - [Markdown](markdown.md)
+- [Legal](DISCLAIMER.md)
 
 ## In one table
 

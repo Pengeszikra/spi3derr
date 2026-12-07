@@ -2420,7 +2420,7 @@ impl App {
         let rest: Vec<String> = parts.map(String::from).collect();
         let arg = rest.join(" ");
         match cmd {
-            "" => self.note("/l scene · /w [file] · /new · /store … · /rot deg [x|y|z] · /md file · /help [word] · /q — /help commands"),
+            "" => self.note("/l scene · /w [file] · /new · /store … · /rot deg [x|y|z] · /md file · /help [word] · /legal · /q — /help commands"),
             "play" => {
                 let Some(p) = self.player.as_mut() else {
                     return self.note("no story is open: /l story (the stories of the model library)");
@@ -2644,6 +2644,17 @@ impl App {
                     }
                     Err(e) => self.note(format!("{arg}: {e}")),
                 }
+            }
+            "legal" => {
+                // the content disclaimer in the help panel: /legal en · /legal hu (default: the system's language, LANG)
+                let hu = arg == "hu" || (arg != "en" && std::env::var("LANG").map(|l| l.to_lowercase().starts_with("hu")).unwrap_or(false));
+                if hu {
+                    self.help.show("DISCLAIMER.hu.md", &crate::help::read("DISCLAIMER.hu.md"));
+                } else {
+                    self.help.open("DISCLAIMER.md", None);
+                }
+                self.help_on = true;
+                self.dirty = true;
             }
             "help" | "h" | "keys" => {
                 if arg.is_empty() {
@@ -3353,6 +3364,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legal_shows_the_disclaimer() {
+        let mut a = app("bridge");
+        a.command("/legal hu");
+        assert!(a.help_on);
+        assert!(a.help.sections[a.help.at].2.contains("Felelősségi nyilatkozat"));
+        a.command("/legal en");
+        assert_eq!(a.help.sections[a.help.at].0, "DISCLAIMER.md");
+        assert!(a.help.sections[a.help.at].2.contains("You are responsible for what you create"));
+    }
     fn app(scene: &str) -> App {
         library_fixture();
         let mut a = App::new(load_scene(scene).unwrap(), Store::open(None));

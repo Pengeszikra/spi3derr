@@ -36,6 +36,7 @@ line shows only while it is in use (the box, a message, help); the status line s
 | `/sketch on`, `/sketch off` | Show or hide the VV sketch (hidden, it stays and is saved) |
 | `/store …`, `/keep name #tag` | The [store](store.md) |
 | `/md file` | Show a markdown (or code) file in the help panel |
+| `/legal`, `/legal en`, `/legal hu` | The content disclaimer in the help panel (without a language: the system's, LANG) |
 | `/help [word]` | This help; with a word: where it is first said |
 | `/q` | Quit (Ctrl+C too) |
 

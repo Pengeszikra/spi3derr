@@ -16,6 +16,9 @@ pub const FILES: &[(&str, &str)] = &[
     ("commands.md", include_str!("../help/commands.md")),
     ("mcp.md", include_str!("../help/mcp.md")),
     ("markdown.md", include_str!("../help/markdown.md")),
+    // the content disclaimer: the crate's own files (the same text in every program of the family), /legal [en|hu]
+    ("DISCLAIMER.md", include_str!("../DISCLAIMER.md")),
+    ("DISCLAIMER.hu.md", include_str!("../DISCLAIMER.hu.md")),
 ];
 
 pub fn read(file: &str) -> String {
