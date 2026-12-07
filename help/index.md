@@ -19,7 +19,7 @@ in the store, and read this help (or any markdown file) in colour.
 - [Markdown](markdown.md)
 - [Legal](DISCLAIMER.md)
 
-## In one table
+## The main keys
 
 ### W A S D R F
 
