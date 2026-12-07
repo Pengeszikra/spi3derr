@@ -51,20 +51,53 @@ If the AI cannot find `spi3derr`, give the full path: `~/.cargo/bin/spi3derr` (`
 
 ## The tools
 
-| Tool | What it does |
-|---|---|
-| `state` | The scene: objects (name, faces, centre, size), bounds, camera, light, fog, background, materials, the car |
-| `command` | Any slash command as you would type it: `/l bridge`, `/fit`, `/view top`, `/drive-car`, `/fog 2k`, `/bg dusk`, `/w file` |
-| `add_box` | A box in metres, standing on `foot` (default the origin) or around `center`; `color` or a palette `mat` |
-| `add_mesh` | An object from `positions` and `faces` (convex, counter-clockwise seen from outside) |
-| `transform` | `scale` (from the foot), `rotate_y` (degrees), `move`, `foot_to` |
-| `recolor`, `remove` | Colour or material; take it out (**U** undoes it, as anything the AI did) |
-| `camera` | `fit`, `eye`, `yaw` / `pitch`, `fov`, `look_at` a point or an object |
-| `air` | `background`, `fog`, `light`, `glow` |
-| `render` | What the camera sees, as a PNG the AI can look at |
-| `save` | A `.3draft` file in spi3derr's folder |
-| `search_assets` | Free models: `query`, `maxTriangles`, `source` (omnimod, kenney, kaykit, 3dassets, grab3d, polyhaven), `limit`; low-poly first, an unknown triangle count is null |
-| `import_asset` | Put one down, its foot at `at`: `source` + `id` (from search_assets), or `query` (+ `max_triangles`), `url`, `pdb`; `name`, `rotate_y`, `scale` or `height`, `copies: [{at, rotate_y}]`. Every object keeps its source and licence |
+### `state`
+
+The scene: objects (name, faces, centre, size), bounds, camera, light, fog, background, materials, the car
+
+### `command`
+
+Any slash command as you would type it: `/l bridge`, `/fit`, `/view top`, `/drive-car`, `/fog 2k`, `/bg dusk`, `/w file`
+
+### `add_box`
+
+A box in metres, standing on `foot` (default the origin) or around `center`; `color` or a palette `mat`
+
+### `add_mesh`
+
+An object from `positions` and `faces` (convex, counter-clockwise seen from outside)
+
+### `transform`
+
+`scale` (from the foot), `rotate_y` (degrees), `move`, `foot_to`
+
+### `recolor`, `remove`
+
+Colour or material; take it out (**U** undoes it, as anything the AI did)
+
+### `camera`
+
+`fit`, `eye`, `yaw` / `pitch`, `fov`, `look_at` a point or an object
+
+### `air`
+
+`background`, `fog`, `light`, `glow`
+
+### `render`
+
+What the camera sees, as a PNG the AI can look at
+
+### `save`
+
+A `.3draft` file in spi3derr's folder
+
+### `search_assets`
+
+Free models: `query`, `maxTriangles`, `source` (omnimod, kenney, kaykit, 3dassets, grab3d, polyhaven), `limit`; low-poly first, an unknown triangle count is null
+
+### `import_asset`
+
+Put one down, its foot at `at`: `source` + `id` (from search_assets), or `query` (+ `max_triangles`), `url`, `pdb`; `name`, `rotate_y`, `scale` or `height`, `copies: [{at, rotate_y}]`. Every object keeps its source and licence
 
 1 unit = 1 metre, y is up, the ground is y = 0.
 

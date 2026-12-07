@@ -8,18 +8,45 @@ tool of its own for whole objects, with the same feel as G and S.
 Select one or more objects (a click, Shift+click, B), then **R**. A ring shows the turn: its colour is the axis, the
 bright arc is how far it has turned, the spokes where it started and where it is now.
 
-| Key | Action |
-|---|---|
-| the pointer | Move it round the pivot: the objects turn the way the pointer goes round (anticlockwise as you see it, anticlockwise for them) |
-| Shift + the pointer | Snaps to 15° |
-| ← → | 15° a press (Shift: 1°) |
-| ↑ ↓ | 90° a press |
-| a number | Exact degrees: `R 45 Enter`, `R -90 Enter`, `R z 30 Enter` |
-| X Y Z | Turn round a world axis (the start is Y, the vertical); the same key again: round the view's axis |
-| V | Round the view's axis |
-| C | The pivot: the **foot** of them all (the middle of the bottom of the box round them), their **centre**, **each its own foot** (every object turns where it stands), or **the point under the cross** when R was pressed |
-| Enter, a click | Keep it (one undo step) |
-| Esc, the right button | Take it back |
+### the pointer
+
+Move it round the pivot: the objects turn the way the pointer goes round (anticlockwise as you see it, anticlockwise for them)
+
+### Shift + the pointer
+
+Snaps to 15°
+
+### ← →
+
+15° a press (Shift: 1°)
+
+### ↑ ↓
+
+90° a press
+
+### a number
+
+Exact degrees: `R 45 Enter`, `R -90 Enter`, `R z 30 Enter`
+
+### X Y Z
+
+Turn round a world axis (the start is Y, the vertical); the same key again: round the view's axis
+
+### V
+
+Round the view's axis
+
+### C
+
+The pivot: the **foot** of them all (the middle of the bottom of the box round them), their **centre**, **each its own foot** (every object turns where it stands), or **the point under the cross** when R was pressed
+
+### Enter, a click
+
+Keep it (one undo step)
+
+### Esc, the right button
+
+Take it back
 
 The angle, the axis and the pivot are written in the line under the picture while you turn.
 

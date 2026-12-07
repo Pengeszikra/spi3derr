@@ -1,22 +1,64 @@
 # Flying and looking
 
-| Key | Action |
-|---|---|
-| W A S D R F | Fly forward, left, back, right, up, down; every press is one speed level, and as in Spider Paint each level is faster than the last: 1, 2.7, 5.6, 9.9 … × the step (one twentieth of the scene) a second, the same sideways as forward. A **map scene** (the file says `unit: "m"`, or its metadata `units: metres`: every `/area`) reads its speed in **km/h** and the target's distance in **m / km** |
-| Space | Speed zero |
-| Arrow keys | Turn the view 5° (Shift: 1°); a drag with the mouse does the same |
-| PgUp / PgDn, the wheel | Move towards / away from what is under the cross |
-| Home | The whole scene again (a double click on empty space too) |
-| T | Target the object under the cross; the camera keeps looking at it. The right button does the same |
-| Tab / Shift+Tab | Next / previous target: first the objects in view, the one nearest the middle first, then the rest |
-| Esc | Let go of the target |
-| Enter | The box: type part of a name and Enter targets it (case and accents do not matter); a text starting with **/** is a command |
-| / | Show only the object under the cross (again: everything) |
-| O | The object under the cross (or the selection) is see-through: the pointer goes through it, so you can work inside it. Shift+O brings every object back |
-| Z | Zen: only the picture |
-| L | The light on / off, as in spider-paint: off, only what glows shows (emitting materials, and with glow the light they throw) |
-| C | Glow on / off: emitting faces light what is near them (up to 16 lights, nearby lamps merged); a scene file's `view` sets both at the start |
-| Shift+L | The dark edge lines on / off |
+### W A S D R F
+
+Fly forward, left, back, right, up, down; every press is one speed level, and as in Spider Paint each level is faster than the last: 1, 2.7, 5.6, 9.9 … × the step (one twentieth of the scene) a second, the same sideways as forward. A **map scene** (the file says `unit: "m"`, or its metadata `units: metres`: every `/area`) reads its speed in **km/h** and the target's distance in **m / km**
+
+### Space
+
+Speed zero
+
+### Arrow keys
+
+Turn the view 5° (Shift: 1°); a drag with the mouse does the same
+
+### PgUp / PgDn, the wheel
+
+Move towards / away from what is under the cross
+
+### Home
+
+The whole scene again (a double click on empty space too)
+
+### T
+
+Target the object under the cross; the camera keeps looking at it. The right button does the same
+
+### Tab / Shift+Tab
+
+Next / previous target: first the objects in view, the one nearest the middle first, then the rest
+
+### Esc
+
+Let go of the target
+
+### Enter
+
+The box: type part of a name and Enter targets it (case and accents do not matter); a text starting with **/** is a command
+
+### /
+
+Show only the object under the cross (again: everything)
+
+### O
+
+The object under the cross (or the selection) is see-through: the pointer goes through it, so you can work inside it. Shift+O brings every object back
+
+### Z
+
+Zen: only the picture
+
+### L
+
+The light on / off, as in spider-paint: off, only what glows shows (emitting materials, and with glow the light they throw)
+
+### C
+
+Glow on / off: emitting faces light what is near them (up to 16 lights, nearby lamps merged); a scene file's `view` sets both at the start
+
+### Shift+L
+
+The dark edge lines on / off
 
 With a **target**, W A S D R F move the camera **round** and towards the target instead: A / D and R / F swing round
 it at 10° a second a level (1, 2.7, 5.6 … as Spider Paint: as fast near as far; the line under the picture shows the angular speed, ω), W / S come closer or go away by 9 % of the distance a second a level.
@@ -38,14 +80,29 @@ from where you are (in the desktop window, spi3desker, as Spider Paint draws the
 
 **A star map starts as a starship**, as in Spider Paint (`/vehicle starship · car · none` switches; 1 unit = 1 light year):
 
-| Key | The starship |
-|---|---|
-| W / S | A speed level forward / back: each level faster than the last (1, 2.7, 5.6, 9.9, 16 … × 0.25 ly/s), and the whole speed scales with the distance to the nearest surface, so the same keys cross a planet's sky, the Solar System and the gap between galaxies |
-| A D, R F | Levels sideways, up and down |
-| T, Tab, a click, the box | A target: the ship turns towards it and keeps its speed; a braking program slows it as it closes in and stops it at the target's surface (a galaxy only when you come faster than 100 000 ly/s, once, so you can fly into it); flown past, the target is let go |
-| Esc | Let go of the target, keep the speed |
-| Space | Stop |
-| a drag, the arrows | Turn the ship (the turn towards the target stops) |
+### W / S
+
+A speed level forward / back: each level faster than the last (1, 2.7, 5.6, 9.9, 16 … × 0.25 ly/s), and the whole speed scales with the distance to the nearest surface, so the same keys cross a planet's sky, the Solar System and the gap between galaxies
+
+### A D, R F
+
+Levels sideways, up and down
+
+### T, Tab, a click, the box
+
+A target: the ship turns towards it and keeps its speed; a braking program slows it as it closes in and stops it at the target's surface (a galaxy only when you come faster than 100 000 ly/s, once, so you can fly into it); flown past, the target is let go
+
+### Esc
+
+Let go of the target, keep the speed
+
+### Space
+
+Stop
+
+### a drag, the arrows
+
+Turn the ship (the turn towards the target stops)
 
 The status line reads as Spider Paint's: 🚀 the speed the levels ask for, the levels (forward·side·up), v the real speed
 (the braking included), ω how fast the view turns, and the target with its distance, in ly, AU or km.

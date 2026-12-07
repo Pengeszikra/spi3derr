@@ -1,23 +1,68 @@
 # Building
 
-| Key | Action |
-|---|---|
-| M | Put the **brush** down at the cross: standing on the face under it (its up turned to the face), or in front of the camera over empty space. The brush is the model chosen in the store (Enter there), else a prism (a cube of the current material) |
-| click | Select the object under the pointer; Shift+click adds or takes it; a click on empty space clears |
-| B | Add / take the object under the cross to the selection |
-| G | **Move** the selection (or the object under the cross): it follows the pointer; **X Y Z** lock an axis; type metres; the arrows nudge it; a click or Enter keeps it, Esc takes it back |
-| R | **Turn** the selection (see [Turning things](rotate.md)) |
-| S | **Size** the selection from its foot: move the pointer away or closer, X Y Z along one axis, type a factor, ← → steps of 10 % |
-| , . | Turn the selection (or the object under the cross) 15° round the vertical axis, each round its own foot; with Shift (< >) 90° |
-| Ctrl+D | Duplicate: a copy that is moved at once (Esc takes the copy back) |
-| Shift+X, Delete | Delete the selection, or the object under the cross |
-| K | Keep the selection (or the object under the cross) in the [store](store.md) |
-| P | The material palette (a panel on the right) |
-| I | Pick the material under the cross |
-| Ctrl+click | Paint the face under the pointer with the current material; Ctrl+Shift+click paints the whole object |
-| U, Backspace | Undo (64 steps) |
-| Shift+U, Ctrl+Y | Redo |
-| Ctrl+S | Save the scene (`/w`) |
+### M
+
+Put the **brush** down at the cross: standing on the face under it (its up turned to the face), or in front of the camera over empty space. The brush is the model chosen in the store (Enter there), else a prism (a cube of the current material)
+
+### click
+
+Select the object under the pointer; Shift+click adds or takes it; a click on empty space clears
+
+### B
+
+Add / take the object under the cross to the selection
+
+### G
+
+**Move** the selection (or the object under the cross): it follows the pointer; **X Y Z** lock an axis; type metres; the arrows nudge it; a click or Enter keeps it, Esc takes it back
+
+### R
+
+**Turn** the selection (see [Turning things](rotate.md))
+
+### S
+
+**Size** the selection from its foot: move the pointer away or closer, X Y Z along one axis, type a factor, ← → steps of 10 %
+
+### , .
+
+Turn the selection (or the object under the cross) 15° round the vertical axis, each round its own foot; with Shift (< >) 90°
+
+### Ctrl+D
+
+Duplicate: a copy that is moved at once (Esc takes the copy back)
+
+### Shift+X, Delete
+
+Delete the selection, or the object under the cross
+
+### K
+
+Keep the selection (or the object under the cross) in the [store](store.md)
+
+### P
+
+The material palette (a panel on the right)
+
+### I
+
+Pick the material under the cross
+
+### Ctrl+click
+
+Paint the face under the pointer with the current material; Ctrl+Shift+click paints the whole object
+
+### U, Backspace
+
+Undo (64 steps)
+
+### Shift+U, Ctrl+Y
+
+Redo
+
+### Ctrl+S
+
+Save the scene (`/w`)
 
 With a selection, **R** and **S** are the turn and size tools; without one they fly (up, back), as in spider-paint.
 Shift+R and Shift+S always fly.

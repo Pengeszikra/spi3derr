@@ -4,41 +4,137 @@
 starting with **/** is a command; a **-** first counts as **/** too (on a Hungarian keyboard / needs Shift+6). The bottom
 line shows only while it is in use (the box, a message, help); the status line stays on top. ↑ ↓ in an empty box bring back earlier lines (kept in `~/.spi3derr_history`).
 
-| Command | Action |
-|---|---|
-| `/l name`, `/load name` | Load a scene: a built-in one, one of the model library [3draft-models](https://github.com/Pengeszikra/3draft-models) (part of the name is enough), or a `.3draft` / `.scene.json` file. `/l` alone opens the **scene list**: type to find, ↑ ↓ PgUp PgDn, Enter opens, Esc closes. The library is fetched with `curl` and kept (`~/.cache/spi3derr/3draft-models`), so a scene seen once opens offline; `SPI3DERR_LIBRARY=dir` uses a local checkout |
-| `/merge name` | Add a scene's objects to this one (`/merge` alone: the scene list) |
-| `/play`, `/play 0.5` … `/play 8` | A **story** (`/l story`, the stories of the model library, or a Spider Build file): play / pause, or play at that speed. Animated stories play their film: the objects move, the lamps pulse, the recorded camera drives the view and the captions run under the picture |
-| `/seek seconds`, `/chapter [n]` | The story: go to a moment; go to chapter n (`/chapter` alone lists them). **← →** the chapter before / after, **Home** / **End** the beginning / the end |
-| `/cam` | The story's camera on / off (moving the camera yourself lets it go) |
-| `/leave` | Leave the story: what stands at that moment stays, as ordinary objects to edit |
-| `/new [name]` | An empty scene |
-| `/w [file]`, `/save` | Save the scene as a 3Draft scene file (the file it came from, else `name.3draft`) |
-| `/ls` | The objects' names |
-| `/fit`, `/reset` | The whole scene in view |
-| `/view front` | back, left, right, top, bottom, iso: look at the target (or the scene) from there |
-| `/rot deg [x\|y\|z] [foot\|centre\|own]` | Turn the selection (see [Turning things](rotate.md)) |
-| `/mat name [#rrggbb]` | Choose a material, recolour it, or make a new one |
-| `/fov deg`, `/zoom n` | The field of view |
-| `/area 47.6475 19.002 3km`, `/area Pomáz 2km res 4`, `/area S W N E` | **A real place as a model**, without AI (`res 1` … `res 6`: the terrain grid, 50, 25, 12, 8, 5, 3 m; the higher, the finer; 2 is the default. The heights are Copernicus' ~30 m, so a finer grid follows them closer and drapes the roads better but adds no new hills; at res 5–6 a large area is heavy. Where nothing is mapped, or OpenStreetMap does not answer, the terrain alone comes): the terrain (Copernicus DEM GLO-30, ~30 m, smoothed), the roads (draped on it, as wide as their kind) and the buildings (standing on it, as tall as mapped: height, levels × 3 m, or by their kind) from OpenStreetMap, in 500 m tiles, 1 unit = 1 m. A place's name is looked up (Nominatim); without a size its own box (at most 8 km a side). It needs curl and the network; the scene's metadata names the sources (© OpenStreetMap contributors, ODbL; Copernicus WorldDEM-30), keep them when you share it. `/w name.3draft` saves it, `/drive-car` drives it |
-| `/import`, `/import --source kenney` | **Browse the free models**: the sources first (OmniMod, Kenney, KayKit, 3DAssets.dev, Grab3D, Poly Haven), **Enter** lists the chosen one's categories (with how many models each holds), **Enter** again its models, the lightest first (type to narrow), **Enter** puts the model down at the cross. **Esc** steps back: the models → the categories → the sources → closed. `--source` opens a source's categories straight away |
-| `/import chair`, `/import spaceship --max 500`, `/import tree --source kaykit` | **Free models**: the matches of the libraries in a list (OmniMod: Kenney + KayKit, about 6000 low-poly CC0 OBJ models; 3DAssets.dev and Grab3D, CC0 GLB; `--source polyhaven` for Poly Haven), the low-poly ones first, with their triangles, licence and size; type to narrow, **Enter** puts the chosen one down at the cross (standing on the face under it), selected (**G** moves it) and as the brush (**M** puts down another). `--max 500`: at most 500 triangles; `--source omnimod · kenney · kaykit · 3dassets · grab3d · polyhaven`: one library. Geometry and colours only: polygons stay polygons, the parts make a group, materials keep colour, see-through, metal and glow, a textured face takes its texture's colour (PNG). Every object keeps its source, address, author and licence (`asset` in the file). Through curl, kept in the cache (`~/.cache/spi3derr/assets`) |
-| `/import https://…/model.obj` | A model file by its address: OBJ (+ the MTL and textures beside it), glTF, GLB, STL, PLY (the licence is unknown: check the source) |
-| `/import pdb:1BNA` | A molecule from the Protein Data Bank: the real atom coordinates as spheres (CPK colours, one object an element) and the bonds in two objects: stated by the file, and worked out from distance (two materials); 1 unit = 1 nm |
-| `/vehicle starship · car · none` | How the camera moves: the **starship** (a star map starts as one: speed levels scaled by the nearest surface, T turns to a target and brakes there, see [Flying](flying.md)), the car, or the plain camera |
-| `/drive-car`, `/drive` | **Drive a car** on the scene's ground (1 unit = 1 m), as in spider-paint: **↑** / W gas, **↓** / S brake and, once stopped, reverse, **← →** / A D steer, **Space** handbrake, **Esc** (or `/drive` again) gets out. The car keeps to the highest not-steep surface under it (it climbs slopes and kerbs, not walls); the faster, the less the wheels turn. The terminal never says when a key is let go, so a press holds for half a second and each repeat a little more; a key already held (↑) stays held while another (←) repeats |
-| `/fog 800`, `/fog 2k`, `/fog off` | **Fog**: the world fades into the background colour by that distance (metres; `k` = ×1000). Saved in the scene's `view.fog` |
-| `/bgcolor #rrggbb`, `/bg #abc` | **The background colour** behind the scene: a colour, or `sky` `dusk` `night` `paper`, or `theme` (the terminal's dark ground). Black while the light is off (L). Saved in the scene's `view.background` |
-| `/mcp` | Whether this spi3derr listens for an AI (127.0.0.1:7373): see [MCP](mcp.md) |
-| `/outline [on\|off]` | The edge lines (off at the start, as in spider-paint) |
-| `/hud [on\|off]` | The HUD, as Spider Paint's: see-through rims in an ink that shows on the background. Two sticks at the bottom (left: W A S D, right: R F up and down, sideways turns the view; levels as a controller's, not key presses), the round keys between them (esc U tab V Q 0 t spc), zen and enter at the top right, the modes that are on as letters on colours at the top left (Q 1 2 3 T G R S / P 7 CAR), the first materials on the right (a click paints the face under the cross, a double click the whole object; … the palette). Off in the terminal at the start; spi3desker starts with it |
-| `/vv`, `/vv off`, `/vv clear`, `/vv tol <x>`, `/vv cell <x>`, `/vv radius <r>`, `/vv sphere`, `/vv extrude <d> [normal\|radial\|directional]` | **VV, the vector sketch** (also V V: V twice quickly), as Spider Paint's: a left drag draws a stroke on an object (it follows its surface) or beside it on a virtual sphere round the target (made only by a stroke that starts beside the objects); strokes need not meet (ends nearer than the tolerance, 1.6 cells where you draw, join; overshoots are trimmed). A click inside a closed shape fills it with quads only: a green preview, Enter keeps it as an object (vv-1, …) in the current material, Esc drops it (a second Esc leaves VV), Backspace takes the last stroke back. The right button still turns the view. The sketch is saved with the scene (`vvSketch`), also a sketch alone |
-| `/sketch on`, `/sketch off` | Show or hide the VV sketch (hidden, it stays and is saved) |
-| `/store …`, `/keep name #tag` | The [store](store.md) |
-| `/md file` | Show a markdown (or code) file in the help panel |
-| `/legal`, `/legal en`, `/legal hu` | The content disclaimer in the help panel (without a language: the system's, LANG) |
-| `/help [word]` | This help; with a word: where it is first said |
-| `/q` | Quit (Ctrl+C too) |
+### `/l name`, `/load name`
+
+Load a scene: a built-in one, one of the model library [3draft-models](https://github.com/Pengeszikra/3draft-models) (part of the name is enough), or a `.3draft` / `.scene.json` file. `/l` alone opens the **scene list**: type to find, ↑ ↓ PgUp PgDn, Enter opens, Esc closes. The library is fetched with `curl` and kept (`~/.cache/spi3derr/3draft-models`), so a scene seen once opens offline; `SPI3DERR_LIBRARY=dir` uses a local checkout
+
+### `/merge name`
+
+Add a scene's objects to this one (`/merge` alone: the scene list)
+
+### `/play`, `/play 0.5` … `/play 8`
+
+A **story** (`/l story`, the stories of the model library, or a Spider Build file): play / pause, or play at that speed. Animated stories play their film: the objects move, the lamps pulse, the recorded camera drives the view and the captions run under the picture
+
+### `/seek seconds`, `/chapter [n]`
+
+The story: go to a moment; go to chapter n (`/chapter` alone lists them). **← →** the chapter before / after, **Home** / **End** the beginning / the end
+
+### `/cam`
+
+The story's camera on / off (moving the camera yourself lets it go)
+
+### `/leave`
+
+Leave the story: what stands at that moment stays, as ordinary objects to edit
+
+### `/new [name]`
+
+An empty scene
+
+### `/w [file]`, `/save`
+
+Save the scene as a 3Draft scene file (the file it came from, else `name.3draft`)
+
+### `/ls`
+
+The objects' names
+
+### `/fit`, `/reset`
+
+The whole scene in view
+
+### `/view front`
+
+Back, left, right, top, bottom, iso: look at the target (or the scene) from there
+
+### `/rot deg [x\|y\|z] [foot\|centre\|own]`
+
+Turn the selection (see [Turning things](rotate.md))
+
+### `/mat name [#rrggbb]`
+
+Choose a material, recolour it, or make a new one
+
+### `/fov deg`, `/zoom n`
+
+The field of view
+
+### `/area 47.6475 19.002 3km`, `/area Pomáz 2km res 4`, `/area S W N E`
+
+**A real place as a model**, without AI (`res 1` … `res 6`: the terrain grid, 50, 25, 12, 8, 5, 3 m; the higher, the finer; 2 is the default. The heights are Copernicus' ~30 m, so a finer grid follows them closer and drapes the roads better but adds no new hills; at res 5–6 a large area is heavy. Where nothing is mapped, or OpenStreetMap does not answer, the terrain alone comes): the terrain (Copernicus DEM GLO-30, ~30 m, smoothed), the roads (draped on it, as wide as their kind) and the buildings (standing on it, as tall as mapped: height, levels × 3 m, or by their kind) from OpenStreetMap, in 500 m tiles, 1 unit = 1 m. A place's name is looked up (Nominatim); without a size its own box (at most 8 km a side). It needs curl and the network; the scene's metadata names the sources (© OpenStreetMap contributors, ODbL; Copernicus WorldDEM-30), keep them when you share it. `/w name.3draft` saves it, `/drive-car` drives it
+
+### `/import`, `/import --source kenney`
+
+**Browse the free models**: the sources first (OmniMod, Kenney, KayKit, 3DAssets.dev, Grab3D, Poly Haven), **Enter** lists the chosen one's categories (with how many models each holds), **Enter** again its models, the lightest first (type to narrow), **Enter** puts the model down at the cross. **Esc** steps back: the models → the categories → the sources → closed. `--source` opens a source's categories straight away
+
+### `/import chair`, `/import spaceship --max 500`, `/import tree --source kaykit`
+
+**Free models**: the matches of the libraries in a list (OmniMod: Kenney + KayKit, about 6000 low-poly CC0 OBJ models; 3DAssets.dev and Grab3D, CC0 GLB; `--source polyhaven` for Poly Haven), the low-poly ones first, with their triangles, licence and size; type to narrow, **Enter** puts the chosen one down at the cross (standing on the face under it), selected (**G** moves it) and as the brush (**M** puts down another). `--max 500`: at most 500 triangles; `--source omnimod · kenney · kaykit · 3dassets · grab3d · polyhaven`: one library. Geometry and colours only: polygons stay polygons, the parts make a group, materials keep colour, see-through, metal and glow, a textured face takes its texture's colour (PNG). Every object keeps its source, address, author and licence (`asset` in the file). Through curl, kept in the cache (`~/.cache/spi3derr/assets`)
+
+### `/import https://…/model.obj`
+
+A model file by its address: OBJ (+ the MTL and textures beside it), glTF, GLB, STL, PLY (the licence is unknown: check the source)
+
+### `/import pdb:1BNA`
+
+A molecule from the Protein Data Bank: the real atom coordinates as spheres (CPK colours, one object an element) and the bonds in two objects: stated by the file, and worked out from distance (two materials); 1 unit = 1 nm
+
+### `/vehicle starship · car · none`
+
+How the camera moves: the **starship** (a star map starts as one: speed levels scaled by the nearest surface, T turns to a target and brakes there, see [Flying](flying.md)), the car, or the plain camera
+
+### `/drive-car`, `/drive`
+
+**Drive a car** on the scene's ground (1 unit = 1 m), as in spider-paint: **↑** / W gas, **↓** / S brake and, once stopped, reverse, **← →** / A D steer, **Space** handbrake, **Esc** (or `/drive` again) gets out. The car keeps to the highest not-steep surface under it (it climbs slopes and kerbs, not walls); the faster, the less the wheels turn. The terminal never says when a key is let go, so a press holds for half a second and each repeat a little more; a key already held (↑) stays held while another (←) repeats
+
+### `/fog 800`, `/fog 2k`, `/fog off`
+
+**Fog**: the world fades into the background colour by that distance (metres; `k` = ×1000). Saved in the scene's `view.fog`
+
+### `/bgcolor #rrggbb`, `/bg #abc`
+
+**The background colour** behind the scene: a colour, or `sky` `dusk` `night` `paper`, or `theme` (the terminal's dark ground). Black while the light is off (L). Saved in the scene's `view.background`
+
+### `/mcp`
+
+Whether this spi3derr listens for an AI (127.0.0.1:7373): see [MCP](mcp.md)
+
+### `/outline [on\|off]`
+
+The edge lines (off at the start, as in spider-paint)
+
+### `/hud [on\|off]`
+
+The HUD, as Spider Paint's: see-through rims in an ink that shows on the background. Two sticks at the bottom (left: W A S D, right: R F up and down, sideways turns the view; levels as a controller's, not key presses), the round keys between them (esc U tab V Q 0 t spc), zen and enter at the top right, the modes that are on as letters on colours at the top left (Q 1 2 3 T G R S / P 7 CAR), the first materials on the right (a click paints the face under the cross, a double click the whole object; … the palette). Off in the terminal at the start; spi3desker starts with it
+
+### `/vv`, `/vv off`, `/vv clear`, `/vv tol <x>`, `/vv cell <x>`, `/vv radius <r>`, `/vv sphere`, `/vv extrude <d> [normal\|radial\|directional]`
+
+**VV, the vector sketch** (also V V: V twice quickly), as Spider Paint's: a left drag draws a stroke on an object (it follows its surface) or beside it on a virtual sphere round the target (made only by a stroke that starts beside the objects); strokes need not meet (ends nearer than the tolerance, 1.6 cells where you draw, join; overshoots are trimmed). A click inside a closed shape fills it with quads only: a green preview, Enter keeps it as an object (vv-1, …) in the current material, Esc drops it (a second Esc leaves VV), Backspace takes the last stroke back. The right button still turns the view. The sketch is saved with the scene (`vvSketch`), also a sketch alone
+
+### `/sketch on`, `/sketch off`
+
+Show or hide the VV sketch (hidden, it stays and is saved)
+
+### `/store …`, `/keep name #tag`
+
+The [store](store.md)
+
+### `/md file`
+
+Show a markdown (or code) file in the help panel
+
+### `/legal`, `/legal en`, `/legal hu`
+
+The content disclaimer in the help panel (without a language: the system's, LANG)
+
+### `/help [word]`
+
+This help; with a word: where it is first said
+
+### `/q`
+
+Quit (Ctrl+C too)
 
 ## Built-in scenes
 

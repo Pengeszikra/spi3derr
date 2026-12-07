@@ -6,32 +6,74 @@ what was in it was gone when the page closed, unless the scene was saved. Here e
 **7** opens it as a pane on the left: the models, a line to find them, the chosen one turning in a little 3D view, and
 its size, tags and how often it was used.
 
-| Key (the store has the keys) | Action |
-|---|---|
-| ↑ ↓ PgUp PgDn Home End, the wheel | Choose a model |
-| letters | Find: every word must be in the name or the tags (`#tag` works too) |
-| Enter, a double click | Use it: it becomes the **brush**; back in the picture, **M** puts a copy down at the cross, every time |
-| Delete, Delete | Take it out of the store (two presses) |
-| Tab, a click on the picture | The keys go back to the picture (the pane stays open; 7 brings the keys back) |
-| Esc | Clear the find line; then close |
-| 7 | Close |
+### ↑ ↓ PgUp PgDn Home End, the wheel
+
+Choose a model
+
+### letters
+
+Find: every word must be in the name or the tags (`#tag` works too)
+
+### Enter, a double click
+
+Use it: it becomes the **brush**; back in the picture, **M** puts a copy down at the cross, every time
+
+### Delete, Delete
+
+Take it out of the store (two presses)
+
+### Tab, a click on the picture
+
+The keys go back to the picture (the pane stays open; 7 brings the keys back)
+
+### Esc
+
+Clear the find line; then close
+
+### 7
+
+Close
 
 Outside the pane: **K** keeps the selection (or the object under the cross) in the store, named after it; the line
 under the picture says whether it was new.
 
 ## Commands
 
-| Command | Action |
-|---|---|
-| `/store` | Open it |
-| `/store add name #tag #tag` | Keep the selection under that name, with tags (`/keep` is the same) |
-| `/store find words` | Open it with the find line filled in |
-| `/store use` | The chosen model becomes the brush |
-| `/store rename new name` | Rename the chosen model |
-| `/store tag +wood -old` | Add and take off tags |
-| `/store rm` | Take the chosen model out |
-| `/store prism` | The brush is a prism again |
-| `/store where` | The store's folder |
+### `/store`
+
+Open it
+
+### `/store add name #tag #tag`
+
+Keep the selection under that name, with tags (`/keep` is the same)
+
+### `/store find words`
+
+Open it with the find line filled in
+
+### `/store use`
+
+The chosen model becomes the brush
+
+### `/store rename new name`
+
+Rename the chosen model
+
+### `/store tag +wood -old`
+
+Add and take off tags
+
+### `/store rm`
+
+Take the chosen model out
+
+### `/store prism`
+
+The brush is a prism again
+
+### `/store where`
+
+The store's folder
 
 ## What makes it work better
 
