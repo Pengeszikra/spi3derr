@@ -399,6 +399,9 @@ impl App {
     /// `.`: the blade goes down through the object it lies on; the smaller side goes.
     pub fn blade_cut(&mut self) {
         let Some(p) = self.blade_pose() else { return self.note("blade: point the cross at a surface to cut") };
+        if self.locked_note(&[p.obj]) {
+            return;
+        }
         let m = self.scene.palette.get(self.mat).cloned();
         let style = Face { mat: m.as_ref().map(|m| m.name.clone()), color: m.as_ref().map(|m| m.color.clone()), ..Default::default() };
         let mesh = self.scene.objects[p.obj].mesh.clone();

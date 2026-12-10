@@ -179,6 +179,14 @@ impl App {
                 }
                 true
             }
+            // `.`: the fill under the pointer (the cross), as a click
+            Key::Char('.') if self.vv.on => {
+                match self.vv_under(None, false) {
+                    Some(u) => self.vv_fill_at(u),
+                    None => self.vv_say("VV: . fills inside a closed shape: point at it"),
+                }
+                true
+            }
             Key::Backspace if self.vv.on && !self.vv.strokes.is_empty() => {
                 self.vv.strokes.pop();
                 self.vv_refill();
@@ -508,6 +516,11 @@ mod tests {
         }
         assert_eq!(a.vv.strokes.len(), 4, "{}", a.vv.said);
         assert!(matches!(a.vv.strokes[0].carrier, super::Carrier::Sphere(..)));
+        // `.` with the pointer inside: the preview (as a click)
+        a.mouse_ev(35, cx, cy, false);
+        a.key(Key::Char('.'));
+        assert!(a.vv.preview.is_some(), "{}", a.vv.said);
+        a.vv.preview = None;
         // a click inside: the preview
         a.mouse_ev(0, cx, cy, false);
         a.mouse_ev(0, cx, cy, true);

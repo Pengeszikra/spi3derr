@@ -251,6 +251,9 @@ impl App {
 
     /// G G: the gizmo on the object under the cross (again: off).
     pub fn gg_on(&mut self, obj: usize) {
+        if self.locked_note(&[obj]) {
+            return;
+        }
         let Some(o) = self.scene.objects.get(obj) else { return };
         if o.mesh.positions.is_empty() {
             return;

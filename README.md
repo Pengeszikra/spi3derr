@@ -61,7 +61,14 @@ licence. MCP: `search_assets`, `import_asset`.
 **A real place as a model.** `/area Pomáz 2km` (or a latitude and longitude, or a box; `res 1` … `6` for a coarser or finer terrain, 2 the default; where nothing is mapped, the terrain alone): the terrain from the Copernicus
 DEM, the roads and the buildings from OpenStreetMap, without AI, the same every time. The metadata names the sources.
 
-**Drive, fog, sky.** `/drive-car` (arrows, Space, Esc), `/fog 2k`, `/bg dusk`.
+**Drive, walk, fog, sky.** `/drive-car` (arrows, Space, Esc; with the HUD a steering wheel), `/stand` or `. .` (stand on
+the surface and walk on it, W S A D, Esc), `/fog 2k`, `/bg dusk`.
+
+**From Spider-Diorama.** The **gg gizmo** (G G): the ring turns a model round its up, the arrows move it along the
+surface (the foot following it), the dot slides it, ▲ ▼ size it, the top arrows lean it; Alt + drag and Ctrl+D copy it.
+The **blade** (Y Y): a katana on the surface under the cross, `.` cuts the model along its plane (closed halves, the
+smaller one goes). **Bevel** (Ctrl+B in the edit mode, with Spider Paint's fixes for concave corners, flat lines and mixed
+points), **Ctrl+D** in the edit mode doubles the selection, **.** in VV fills under the pointer, `/lock` and `/unlock`.
 
 **Also:** markdown in colour (`spi3derr --md README.md`), one frame to stdout (`--once --cols 120 --rows 40`), star maps
 (`spi3derr stars`).

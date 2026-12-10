@@ -916,10 +916,36 @@ impl App {
 
     // ---- objects outside the edit mode
 
+    /// The locked one among these objects, if any (and says so).
+    pub(crate) fn locked_note(&mut self, objs: &[usize]) -> bool {
+        if let Some(&i) = objs.iter().find(|&&i| self.scene.objects.get(i).is_some_and(|o| o.locked())) {
+            let n = self.scene.objects[i].name.clone();
+            self.note(format!("{n} is locked (/unlock frees it)"));
+            return true;
+        }
+        false
+    }
+
+    /// /lock, /unlock: the target or the object under the cross.
+    fn lock_command(&mut self, on: bool) {
+        let i = match self.target {
+            Some(Tgt::Obj(i)) => Some(i),
+            _ => self.aim_obj(),
+        };
+        let Some(i) = i else { return self.note(if on { "/lock: target a model, or put the cross on it" } else { "/unlock: target a model, or put the cross on it" }) };
+        self.push_undo();
+        self.scene.objects[i].set_locked(on);
+        let n = self.scene.objects[i].name.clone();
+        self.note(if on { format!("{n} locked: it cannot be deleted, moved or edited (only painted) · /unlock frees it") } else { format!("{n} unlocked") });
+    }
+
     pub fn delete(&mut self) {
         let mut subj = self.subjects();
         if subj.is_empty() {
             return self.note("nothing under the cross");
+        }
+        if self.locked_note(&subj) {
+            return;
         }
         self.push_undo();
         subj.sort_unstable();
@@ -1212,6 +1238,9 @@ impl App {
         let subj = self.subjects();
         if subj.is_empty() {
             return self.note("nothing under the cross (click or B selects objects)");
+        }
+        if self.locked_note(&subj) {
+            return;
         }
         self.start_tool_on(kind, Scope::Objects(subj), true);
     }
@@ -1856,6 +1885,9 @@ impl App {
                 self.scene.objects.len() - 1
             }
         };
+        if self.locked_note(&[obj]) {
+            return;
+        }
         let back = (self.cam, self.target);
         let inside = self.scene.objects[obj].mesh.bounds().contains(self.cam.eye);
         self.vel = [0.0; 3];
@@ -2918,6 +2950,8 @@ impl App {
                 _ => self.note(format!("/vehicle starship · car · none (now: {})", if self.car.is_some() { "car" } else if self.ship.is_some() { "starship" } else { "none" })),
             },
             "stand" => self.stand(),
+            "lock" => self.lock_command(true),
+            "unlock" => self.lock_command(false),
             "drive-car" | "drive" => {
                 if self.car.is_some() || arg.trim() == "off" {
                     return self.leave_car();
@@ -4313,6 +4347,29 @@ mod tests {
         a.cam.eye = [0.0, 30.0, 10.0];
         keys(&mut a, "..");
         assert!(a.walk.is_some() && (a.cam.eye[1] - 1.62).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_locked_model_cannot_be_deleted_moved_or_edited_until_unlocked() {
+        let mut a = app("bridge");
+        a.command("/new");
+        a.scene.objects.push(Object::new("base", Mesh::cube([2.0; 3], [0.0, 0.0, 0.0], "m", "#556655")));
+        a.cam.eye = [0.0, 1.0, 6.0];
+        a.cam.look_at([0.0, 0.0, 0.0]);
+        a.draw(100, 32);
+        a.command("/lock");
+        assert!(a.scene.objects[0].locked());
+        a.key(Key::Char('X'));
+        assert_eq!(a.scene.objects.len(), 1);
+        keys(&mut a, "q");
+        assert!(a.edit.is_none());
+        a.key(Key::Char('g'));
+        assert!(a.tool.is_none());
+        // saved with the scene
+        assert!(a.scene.objects[0].extra.iter().any(|(k, _)| k == "locked"));
+        a.command("/unlock");
+        a.key(Key::Char('X'));
+        assert!(a.scene.objects.is_empty());
     }
 
     /// The pointer pressed, dragged and let go at picture pixels (through the terminal's cells).

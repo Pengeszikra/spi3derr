@@ -86,7 +86,20 @@ How the camera moves: the **starship** (a star map starts as one: speed levels s
 
 ### `/drive-car`, `/drive`
 
-**Drive a car** on the scene's ground (1 unit = 1 m), as in spider-paint: **↑** / W gas, **↓** / S brake and, once stopped, reverse, **← →** / A D steer, **Space** handbrake, **Esc** (or `/drive` again) gets out. The car keeps to the highest not-steep surface under it (it climbs slopes and kerbs, not walls); the faster, the less the wheels turn. The terminal never says when a key is let go, so a press holds for half a second and each repeat a little more; a key already held (↑) stays held while another (←) repeats
+**Drive a car** on the scene's ground (1 unit = 1 m), as in spider-paint: **↑** / W gas, **↓** / S brake and, once stopped, reverse, **← →** / A D steer, **Space** handbrake, **Esc** (or `/drive` again) gets out. With the HUD a see-through steering wheel stands above the round keys, turned as the front wheels are. The car keeps to the highest not-steep surface under it (it climbs slopes and kerbs, not walls); the faster, the less the wheels turn. The terminal never says when a key is let go, so a press holds for half a second and each repeat a little more; a key already held (↑) stays held while another (←) repeats
+
+### `/stand` (or `. .`)
+
+**Stand** on the surface below the eye, at a person's eye height (1.62 m), looking ahead level (on a small planet down by
+the horizon's dip); the flight stops, the target lets go. Then it **walks**: W S forward and back, A D sideways (the
+arrows too), a level a press as the flight (one: 1.4 m/s, two: a run of 4.2 m/s); the feet stay on the ground, up and
+over steps up to 0.6 m, falling off higher edges; round a planet the view is carried with the feet. Space stops, Esc ends
+it (the eye stays). `. .` is two quick dots (the first one's turn of the object under the cross is taken back)
+
+### `/lock`, `/unlock`
+
+The target (or the model under the cross) is **locked**: it cannot be deleted, moved (G, the gizmo), edited (Q) or cut
+(the blade); `/unlock` frees it. Saved with the scene (`"locked": true`, as Spider Paint's planet bases)
 
 ### `/fog 800`, `/fog 2k`, `/fog off`
 

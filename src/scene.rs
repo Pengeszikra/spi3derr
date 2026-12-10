@@ -94,6 +94,16 @@ impl Object {
     pub fn new(name: &str, mesh: Mesh) -> Object {
         Object { name: name.into(), mesh, extra: vec![], ghost: false, emit_k: 1.0 }
     }
+    /// /lock: it cannot be deleted, moved or edited (only painted); saved with the scene ("locked": true, as Spider Paint's)
+    pub fn locked(&self) -> bool {
+        self.extra.iter().any(|(k, v)| k == "locked" && matches!(v, Json::Bool(true)))
+    }
+    pub fn set_locked(&mut self, on: bool) {
+        self.extra.retain(|(k, _)| k != "locked");
+        if on {
+            self.extra.push(("locked".into(), Json::Bool(true)));
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

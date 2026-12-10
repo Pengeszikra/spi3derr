@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "spi3derr"
-version = "26.12.7004"
+version = "26.12.10001"

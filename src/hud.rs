@@ -179,6 +179,39 @@ impl App {
                 ring(img, b.ring, sx, sy, c);
             }
         }
+        // driving: a see-through steering wheel above the round keys, only its top showing, turned as the wheels are
+        if let Some(car) = &self.car {
+            let top = l.keys.iter().map(|b| b.ring.cy - b.ring.r / 2.0).fold(f64::INFINITY, f64::min);
+            let (x0, x1) = l.keys.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.ring.cx), a.1.max(b.ring.cx)));
+            let r = ((x1 - x0) * 0.62).max(6.0);
+            let (cx, cy) = ((x0 + x1) / 2.0 * sx, (top - 1.5 - r * 0.1) * sy);
+            let (rx, ry) = (r * sx, r / 2.0 * sy);
+            let turn = car.steer * 100.0 * std::f64::consts::PI / 180.0;
+            let pen = ((sx.min(sy / 2.0)) / 5.0).round().max(1.0) as i64;
+            let dot = |img: &mut Image, a: f64, k: f64| {
+                let (x, y) = ((cx + rx * k * a.sin()) as i64, (cy - ry * k * a.cos()) as i64);
+                for d in 0..pen {
+                    put(img, x + d, y, c);
+                    put(img, x, y + d, c);
+                }
+            };
+            // the rim, the upper half (its ends fade out below the middle), and a thicker grip ring inside it
+            let n = ((rx.max(ry)) * 7.0).max(48.0) as usize;
+            for i in 0..=n {
+                let a = turn - 1.75 + 3.5 * i as f64 / n as f64;
+                dot(img, a, 1.0);
+                dot(img, a, 0.9);
+            }
+            // the top mark (where straight ahead is) and the two spokes toward the hub
+            for k in 0..8 {
+                dot(img, turn, 0.9 - 0.06 * k as f64);
+            }
+            for side in [-1.0, 1.0] {
+                for k in 0..10 {
+                    dot(img, turn + side * 1.45, 0.9 - 0.07 * k as f64);
+                }
+            }
+        }
     }
 
     /// The labels, the top buttons, the modes and the swatches (in the cells; the picture starts at x0).
@@ -282,6 +315,15 @@ impl App {
         }
         if self.car.is_some() {
             v.push(("CAR".into(), [105, 219, 124]));
+        }
+        if self.walk.is_some() {
+            v.push(("WALK".into(), [140, 233, 154]));
+        }
+        if self.gg.is_some() {
+            v.push(("GG".into(), [255, 216, 168]));
+        }
+        if self.blade.is_some() {
+            v.push(("blade".into(), [255, 169, 77]));
         }
         v
     }

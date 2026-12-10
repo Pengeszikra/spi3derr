@@ -736,7 +736,7 @@ impl App {
                 Mode::Lines => "lines",
                 Mode::Faces => "faces",
             };
-            format!("edit {name} · 1 2 3: {mode} · {} selected · A all · G move · R turn · S size · E push out · F fill · N flip · ⇧X delete · ⇧WASDRF fly · Q leave", e.sel.count(e.mode))
+            format!("edit {name} · 1 2 3: {mode} · {} selected · A all · G move · R turn · S size · E push out · ^B bevel · ^D double · F fill · N flip · ⇧X delete · ⇧WASDRF fly · Q leave", e.sel.count(e.mode))
         } else if let Some(p) = &self.player {
             let st = &p.story;
             let ch = st.chapter_at(p.t).map(|i| format!(" · {}", st.chapters[i].title)).unwrap_or_default();
