@@ -7,7 +7,7 @@
 // scene (`vvSketch`, as Spider Paint's), also when the scene is only a sketch. /sketch on | off shows or hides it.
 use crate::app::App;
 use crate::json::Json;
-use crate::math::{add, cross, dot, len, mul, sub, V3};
+use crate::math::{add, cross, dot, len, mul, norm, sub, V3};
 use crate::mesh::Mesh;
 use crate::render::{Camera, Image};
 use crate::term::Key;
@@ -57,12 +57,101 @@ pub struct Vv {
     pub tol: Option<f64>,
     pub cell: Option<f64>,
     pub extrude: Option<Extrude>,
+    /// the height handle: the last fill kept, its height still to be set with a drag (and the one waiting in the preview)
+    pub mark: Option<Mark>,
+    pending: Option<Mark>,
     last_v: Option<Instant>,
     /// what VV said last (the tests read it)
     pub said: String,
 }
 
+/// A kept fill's height handle: the flat patch, how it is pushed out, how far; the handle stands on the patch's middle.
+#[derive(Clone, Debug)]
+pub struct Mark {
+    pub obj: usize,
+    pub patch: Mesh,
+    pub mode: ExtrudeMode,
+    pub dir: V3,
+    pub center: V3,
+    pub d: f64,
+    pub foot: V3,
+    pub n: V3,
+    /// a drag: where it began (picture pixels) and the height then
+    pub drag: Option<((f64, f64), f64)>,
+}
+
+impl Mark {
+    pub fn mesh(&self) -> Mesh {
+        if self.d.abs() < 1e-9 { self.patch.clone() } else { vv::extrude_patch(&self.patch, self.mode, self.d, self.dir, self.center) }
+    }
+}
+
 impl App {
+    /// The height handle's knob: the patch's middle, up its normal by the height and a little more.
+    pub fn vv_knob(&self, cam: &Camera, img_w: usize) -> Option<(V3, V3)> {
+        let m = self.vv.mark.as_ref()?;
+        if !self.vv.on || self.scene.objects.get(m.obj).is_none() {
+            return None;
+        }
+        let z = cam.to_view(m.foot)[2].max(cam.near);
+        let gap = img_w as f64 * 0.07 * z / cam.k;
+        let top = add(m.foot, mul(m.n, m.d.max(0.0)));
+        Some((top, add(top, mul(m.n, gap))))
+    }
+
+    /// A press on the height handle, its drag and its release; true when taken.
+    fn vv_mark_mouse(&mut self, b: u32, release: bool) -> bool {
+        let Some(fr) = self.frame.as_ref() else { return false };
+        let (cam, iw) = (fr.cam, fr.img.w);
+        let Some(p) = self.aim_px().map(|(x, y)| (x as f64 + 0.5, y as f64 + 0.5)) else { return false };
+        let (motion, button) = (b & 32 != 0, b & 3);
+        let dragging = self.vv.mark.as_ref().is_some_and(|m| m.drag.is_some());
+        if !dragging {
+            if motion || release || button != 0 || b & 64 != 0 {
+                return false;
+            }
+            let Some((_, knob)) = self.vv_knob(&cam, iw) else { return false };
+            let (x, y, z) = cam.project(knob);
+            let reach = (iw as f64 * 0.025).max(2.5);
+            if z <= cam.near || ((x - p.0).powi(2) + (y - p.1).powi(2)).sqrt() > reach {
+                return false;
+            }
+            self.push_undo();
+            let m = self.vv.mark.as_mut().unwrap();
+            m.drag = Some((p, m.d));
+            self.dirty = true;
+            return true;
+        }
+        if release || (!motion && button == 3) {
+            if let Some(m) = self.vv.mark.as_mut() {
+                m.drag = None;
+                let d = m.d;
+                self.vv_say(format!("VV: the fill is {} high (drag the handle again, or leave VV)", crate::view::metres(d)));
+            }
+            return true;
+        }
+        if motion {
+            let m = self.vv.mark.as_ref().unwrap();
+            let (m0, d0) = m.drag.unwrap();
+            let s0 = cam.project(m.foot);
+            let z = cam.to_view(m.foot)[2].max(cam.near);
+            let eps = z * 0.01;
+            let q = cam.project(add(m.foot, mul(m.n, eps)));
+            let sd = ((q.0 - s0.0) / eps, (q.1 - s0.1) / eps);
+            let l2 = sd.0 * sd.0 + sd.1 * sd.1;
+            let along = if l2 < 1e-12 { 0.0 } else { ((p.0 - m0.0) * sd.0 + (p.1 - m0.1) * sd.1) / l2 };
+            let d = (d0 + along).max(0.0);
+            let m = self.vv.mark.as_mut().unwrap();
+            m.d = d;
+            let mesh = m.mesh();
+            let o = m.obj;
+            self.scene.objects[o].mesh = mesh;
+            self.dirty = true;
+            return true;
+        }
+        true
+    }
+
     /// What VV says is not shown (as Spider Paint's VV, it has no help text on the screen): only the tests read it, and
     /// a /vv command answers with it.
     fn vv_say(&mut self, s: impl Into<String>) {
@@ -203,6 +292,9 @@ impl App {
             self.vv.drawing = None;
             return false;
         }
+        if self.vv.drawing.is_none() && self.vv_mark_mouse(b, release) {
+            return true;
+        }
         let (motion, wheel, button) = (b & 32 != 0, b & 64 != 0, b & 3);
         let Some(m) = self.mouse else { return false };
         if let Some(d) = self.vv.drawing.as_ref() {
@@ -281,16 +373,36 @@ impl App {
         let ex = self.vv.extrude.map(|e| Extrude { center: if e.mode == ExtrudeMode::Radial { center.or(e.center) } else { e.center }, ..e });
         let mat = self.scene.palette.get(self.mat).map(|m| m.name.clone());
         let t0 = Instant::now();
-        match vv::vv_fill(surface, &strokes, u.point, tol, None, cell, None, ex, mat) {
+        let sphere_c = center;
+        match vv::vv_fill(surface, &strokes, u.point, tol, None, cell, None, None, mat).map(|mut f| {
+            // the flat patch kept for the height handle; the extrusion (if /vv extrude asks for one) made from it
+            let patch = f.mesh.clone();
+            let mut n = [0.0; 3];
+            for fc in &patch.faces {
+                let q = patch.face_points(fc);
+                for k in 1..q.len().saturating_sub(1) {
+                    n = add(n, cross(sub(q[k], q[0]), sub(q[k + 1], q[0])));
+                }
+            }
+            let n = if len(n) > 1e-12 { norm(n) } else { [0.0, 1.0, 0.0] };
+            let foot = mul(patch.positions.iter().fold([0.0; 3], |t, p| add(t, *p)), 1.0 / patch.positions.len().max(1) as f64);
+            let mode = ex.map(|e| e.mode).unwrap_or(if sphere_c.is_some() { ExtrudeMode::Radial } else { ExtrudeMode::Normal });
+            let dir = ex.and_then(|e| e.direction).unwrap_or(n);
+            let ctr = ex.and_then(|e| e.center).or(sphere_c).unwrap_or(u.point);
+            let mk = Mark { obj: usize::MAX, patch, mode, dir, center: ctr, d: ex.map(|e| e.distance).unwrap_or(0.0), foot, n, drag: None };
+            f.mesh = mk.mesh();
+            (f, mk)
+        }) {
             Err(e) => {
                 self.vv.preview = None;
                 self.vv_say(format!("VV: {e}"));
             }
-            Ok(f) if !f.check.ok => {
+            Ok((f, _)) if !f.check.ok => {
                 self.vv.preview = None;
                 self.vv_say(format!("VV: the quads failed the check ({}); try /vv cell", f.check.problems.first().cloned().unwrap_or_default()));
             }
-            Ok(f) => {
+            Ok((f, mk)) => {
+                self.vv.pending = Some(mk);
                 let ms = t0.elapsed().as_millis();
                 let holes = if f.holes > 0 { format!(", {} hole(s)", f.holes) } else { String::new() };
                 self.vv.preview = Some((f.mesh, u));
@@ -316,12 +428,14 @@ impl App {
         }
         let name = format!("vv-{n}");
         self.scene.objects.push(crate::scene::Object::new(&name, mesh));
-        self.vv_say(format!("VV: kept as {name} (a plain mesh of quads: Q edits it)"));
+        self.vv.mark = self.vv.pending.take().map(|m| Mark { obj: self.scene.objects.len() - 1, ..m });
+        self.vv_say(format!("VV: kept as {name} (a plain mesh of quads: Q edits it) · drag the handle on it to set its height"));
         self.dirty = true;
         true
     }
 
     pub fn vv_clear(&mut self) {
+        self.vv.mark = None;
         self.vv.strokes.clear();
         self.vv.drawing = None;
         self.vv.preview = None;
@@ -400,6 +514,20 @@ impl App {
             for w in s.windows(2) {
                 crate::view::wline(img, cam, w[0], w[1], orange, false);
             }
+        }
+        // the height handle on the last fill kept: a line up its normal and a knob
+        if let Some((top, knob)) = self.vv_knob(cam, img.w) {
+            let m = self.vv.mark.as_ref().unwrap();
+            let c = if m.drag.is_some() { [255, 169, 77] } else { [255, 216, 168] };
+            crate::view::wline(img, cam, m.foot, knob, c, false);
+            let (r, u) = (cam.r, cam.u);
+            let z = cam.to_view(knob)[2].max(cam.near);
+            let k = img.w as f64 * 0.012 * z / cam.k;
+            let pts = [add(knob, mul(u, k)), add(knob, mul(r, k)), sub(knob, mul(u, k)), sub(knob, mul(r, k))];
+            for i in 0..4 {
+                crate::view::wline(img, cam, pts[i], pts[(i + 1) % 4], c, false);
+            }
+            let _ = top;
         }
         if let Some((m, _)) = &self.vv.preview {
             let mut seen = std::collections::HashSet::new();
@@ -530,6 +658,31 @@ mod tests {
         assert_eq!(a.scene.objects.len(), n + 1);
         assert!(a.scene.objects.last().unwrap().name.starts_with("vv-"));
         assert!(a.scene.objects.last().unwrap().mesh.faces.iter().all(|f| f.v.len() == 4));
+        // the height handle: dragged along the fill's normal, it pushes the fill out into a closed solid; U takes it back
+        let o = a.scene.objects.len() - 1;
+        a.draw(100, 32);
+        let flat = a.scene.objects[o].mesh.faces.len();
+        let (cam, iw) = { let f = a.frame.as_ref().unwrap(); (f.cam, f.img.w) };
+        let (_, knob) = a.vv_knob(&cam, iw).expect("the handle stands on the kept fill");
+        let (kx, ky, _) = cam.project(knob);
+        let m = a.vv.mark.as_ref().unwrap();
+        let tip = cam.project(crate::math::add(m.foot, crate::math::mul(m.n, 0.01)));
+        let s0 = cam.project(m.foot);
+        let (dx, dy) = (tip.0 - s0.0, tip.1 - s0.1);
+        let l = (dx * dx + dy * dy).sqrt();
+        let cell = |x: f64, y: f64| (a.pic_rect.0 + x as usize, (y / 2.0) as usize);
+        let (x0, y0) = cell(kx, ky);
+        let (x1, y1) = cell(kx + dx / l * 8.0, ky + dy / l * 8.0);
+        a.mouse_ev(0, x0, y0, false);
+        assert!(a.vv.mark.as_ref().unwrap().drag.is_some(), "the knob is taken");
+        a.mouse_ev(32, x1, y1, false);
+        a.mouse_ev(3, x1, y1, true);
+        let h = a.vv.mark.as_ref().unwrap().d;
+        assert!(h > 0.0, "{h}");
+        assert!(a.scene.objects[o].mesh.faces.len() > flat, "pushed out");
+        assert!(crate::blade::closed(&a.scene.objects[o].mesh), "a closed solid");
+        a.key(Key::Char('u'));
+        assert_eq!(a.scene.objects[o].mesh.faces.len(), flat);
         // saved with the scene, back with it
         let j = a.vv_json().unwrap();
         let mut b = app();

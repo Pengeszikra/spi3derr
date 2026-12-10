@@ -838,8 +838,9 @@ impl App {
         self.undo.pop();
     }
     fn restore(&mut self, s: Snap) {
-        // (the gizmo's foot and up belong to the model as it was)
+        // (the gizmo's foot and up, VV's height handle belong to the model as it was)
         self.gg = None;
+        self.vv.mark = None;
         self.scene.objects = s.objects;
         self.scene.palette = s.palette;
         self.mat = self.mat.min(self.scene.palette.len().saturating_sub(1));
@@ -906,6 +907,11 @@ impl App {
         };
         self.hover = None;
         self.solo = self.solo.filter(|i| !gone.contains(i)).map(shift);
+        if self.vv.mark.as_ref().is_some_and(|m| gone.contains(&m.obj)) {
+            self.vv.mark = None;
+        } else if let Some(m) = self.vv.mark.as_mut() {
+            m.obj = shift(m.obj);
+        }
         if self.gg.as_ref().is_some_and(|g| gone.contains(&g.obj)) {
             self.gg = None;
         } else if let Some(g) = self.gg.as_mut() {
