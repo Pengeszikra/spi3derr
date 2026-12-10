@@ -37,3 +37,4 @@ pub mod store;
 pub mod story;
 pub mod term;
 pub mod view;
+pub mod walk;

@@ -361,6 +361,10 @@ pub struct App {
     pub hud: crate::hud::Hud,
     /// VV, the vector sketch (V V, /vv): its strokes, the preview, the virtual sphere
     pub vv: crate::vv_mode::Vv,
+    /// /stand, . .: walking on the surface
+    pub walk: Option<crate::walk::Walk>,
+    /// the first . of `. .` turned something (the second takes that back)
+    dot_turned: bool,
     /// G G: the gizmo on a model
     pub gg: Option<crate::gizmo::Gg>,
     /// Y Y: the blade (a katana on the surface; . cuts)
@@ -465,6 +469,8 @@ impl App {
             vv: Default::default(),
             blade: None,
             gg: None,
+            walk: None,
+            dot_turned: false,
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         if let Some(e) = a.scene.edges {
@@ -623,6 +629,10 @@ impl App {
     }
 
     fn tick_world(&mut self, dt: f64) -> bool {
+        if self.walk.is_some() && self.car.is_none() {
+            let story = self.story_tick(dt);
+            return self.walk_tick(dt) || story;
+        }
         if self.ship.is_some() && self.car.is_none() && self.player.is_none() {
             let target = self.target.and_then(|t| self.tgt_body(t));
             let empty = vec![];
@@ -1593,6 +1603,70 @@ impl App {
         }
     }
 
+    /// Ctrl+D in the edit mode: the selected faces (3), or the faces made only of the selected points (1) or lines (2),
+    /// doubled (and a point on its own copied too), the copy moving with the pointer: a click or Enter puts it down, Esc
+    /// takes it back.
+    fn edit_duplicate(&mut self) {
+        let Some(e) = self.edit.clone() else { return };
+        if e.sel.is_empty(e.mode) {
+            self.cursor_item(None);
+        }
+        let Some(e) = self.edit.clone() else { return };
+        if e.sel.is_empty(e.mode) {
+            return self.note("Ctrl+D duplicates: select points (1), lines (2) or faces (3), or put the cross on one");
+        }
+        let orig = self.scene.objects[e.obj].mesh.clone();
+        let picked: Vec<usize> = match e.mode {
+            Mode::Faces => e.sel.faces.clone(),
+            _ => {
+                let pts = edit::points_of(&orig, e.mode, &e.sel);
+                orig.faces.iter().enumerate().filter(|(_, f)| f.v.iter().all(|v| pts.contains(v))).map(|(i, _)| i).collect()
+            }
+        };
+        let lone: Vec<u32> = if e.mode == Mode::Faces { vec![] } else { edit::points_of(&orig, e.mode, &e.sel) };
+        let mut m = orig.clone();
+        let mut copy: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut dup = |m: &mut Mesh, i: u32| -> u32 {
+            *copy.entry(i).or_insert_with(|| {
+                m.positions.push(m.positions[i as usize]);
+                (m.positions.len() - 1) as u32
+            })
+        };
+        let mut new_faces = vec![];
+        for &fi in &picked {
+            let mut f = orig.faces[fi].clone();
+            f.v = f.v.iter().map(|&v| dup(&mut m, v)).collect();
+            m.faces.push(f);
+            new_faces.push(m.faces.len() - 1);
+        }
+        for &v in &lone {
+            dup(&mut m, v);
+        }
+        if copy.is_empty() {
+            return self.note("Ctrl+D: nothing to duplicate");
+        }
+        self.push_undo();
+        let mut pts: Vec<u32> = copy.values().copied().collect();
+        pts.sort();
+        self.scene.objects[e.obj].mesh = m;
+        if let Some(ed) = self.edit.as_mut() {
+            ed.sel.clear();
+            if ed.mode == Mode::Faces {
+                ed.sel.faces = new_faces.clone();
+            } else {
+                ed.mode = Mode::Points;
+                ed.sel.points = pts.clone();
+            }
+        }
+        self.start_tool_on(Kind::Grab, Scope::Points(e.obj, pts.clone()), false);
+        if let Some(t) = &mut self.tool {
+            t.said = "copy".into();
+        }
+        self.apply_tool();
+        let what = if new_faces.is_empty() { format!("{} point(s)", pts.len()) } else { format!("{} face(s)", new_faces.len()) };
+        self.note(format!("Ctrl+D: {what} doubled: move it, click or Enter puts it down, Esc takes it back"));
+    }
+
     /// Ctrl+B in the edit mode: the selected lines (2), the lines between the selected points (1), the outline of the
     /// selected faces (3), or the line under the cross.
     fn start_bevel(&mut self) {
@@ -1932,6 +2006,7 @@ impl App {
             Key::Char('s') => self.start_tool(Kind::Size),
             Key::Char('r') => self.start_tool(Kind::Turn),
             Key::Ctrl('b') => self.start_bevel(),
+            Key::Ctrl('d') => self.edit_duplicate(),
             Key::Char('e') => {
                 if e.sel.faces.is_empty() || e.mode != Mode::Faces {
                     self.cursor_item(Some(Mode::Faces));
@@ -2842,6 +2917,7 @@ impl App {
                 }
                 _ => self.note(format!("/vehicle starship · car · none (now: {})", if self.car.is_some() { "car" } else if self.ship.is_some() { "starship" } else { "none" })),
             },
+            "stand" => self.stand(),
             "drive-car" | "drive" => {
                 if self.car.is_some() || arg.trim() == "off" {
                     return self.leave_car();
@@ -3180,12 +3256,16 @@ impl App {
                 return;
             }
             // what changes other objects waits until the edit mode is left
-            if matches!(k, Key::Char('m' | 'k' | 'b' | 'g' | 'r' | 's' | ',' | '.' | '<' | '>' | '7' | 'X') | Key::Ctrl('d')) {
+            if matches!(k, Key::Char('m' | 'k' | 'b' | 'g' | 'r' | 's' | ',' | '.' | '<' | '>' | '7' | 'X')) {
                 self.note("Q leaves the edit mode first");
                 return;
             }
         }
         if self.edit.is_none() && self.blade_key(k) {
+            return;
+        }
+        if self.edit.is_none() && self.walk_key(k) {
+            self.last_key = Some((k, Instant::now()));
             return;
         }
         if self.edit.is_none() && self.vv_key(k) {
@@ -3218,7 +3298,19 @@ impl App {
                     sh.stop();
                 }
             }
+            // . . (two quick dots): stand on the surface below (the first dot's turn is taken back)
+            Key::Char('.') if !self.vv.on && self.last_key.is_some_and(|(lk, t)| lk == Key::Char('.') && t.elapsed().as_millis() < 400) => {
+                if std::mem::take(&mut self.dot_turned) {
+                    if let Some(s) = self.undo.pop() {
+                        self.restore(s);
+                    }
+                }
+                self.stand();
+                self.last_key = None;
+                return;
+            }
             Key::Char(',') | Key::Char('.') | Key::Char('<') | Key::Char('>') => {
+                self.dot_turned = k == Key::Char('.') && !self.subjects().is_empty();
                 let d = match k {
                     Key::Char(',') => 15.0,
                     Key::Char('.') => -15.0,
@@ -4162,6 +4254,65 @@ mod tests {
         // Esc: away
         a.key(Key::Esc);
         assert!(a.blade.is_none());
+    }
+
+    #[test]
+    fn ctrl_d_in_the_edit_mode_doubles_the_selected_face_and_esc_takes_it_back() {
+        let mut a = app("bridge");
+        a.command("/new");
+        a.draw(100, 32);
+        keys(&mut a, "q");
+        let o = a.edit.as_ref().unwrap().obj;
+        let fr = a.frame.as_ref().unwrap();
+        let (w, h) = (fr.img.w, fr.img.h);
+        click(&mut a, (w / 2, h / 4), false);
+        a.key(Key::Ctrl('d'));
+        assert_eq!(a.tool.as_ref().map(|t| t.kind), Some(Kind::Grab));
+        assert_eq!(a.scene.objects[o].mesh.faces.len(), 7);
+        assert_eq!(a.scene.objects[o].mesh.positions.len(), 12);
+        let nf = a.edit.as_ref().unwrap().sel.faces.clone();
+        assert_eq!(nf, vec![6]);
+        a.key(Key::Esc);
+        assert_eq!(a.scene.objects[o].mesh.faces.len(), 6);
+        // Enter keeps it
+        click(&mut a, (w / 2, h / 4), false);
+        a.key(Key::Ctrl('d'));
+        a.key(Key::Enter);
+        assert_eq!(a.scene.objects[o].mesh.faces.len(), 7);
+    }
+
+    #[test]
+    fn stand_walks_on_the_ground_up_a_step_and_esc_ends_it() {
+        let mut a = app("bridge");
+        a.command("/new");
+        a.scene.objects.push(Object::new("ground", Mesh::cube([200.0, 1.0, 200.0], [0.0, -0.5, 0.0], "m", "#556655")));
+        a.scene.objects.push(Object::new("step", Mesh::cube([4.0, 0.3, 4.0], [0.0, 0.15, -4.0], "m", "#887766")));
+        a.cam.eye = [0.0, 10.0, 0.0];
+        a.cam.yaw = 0.0;
+        a.cam.pitch = -0.6;
+        a.draw(100, 32);
+        a.command("/stand");
+        assert!(a.walk.is_some());
+        assert!((a.cam.eye[1] - 1.62).abs() < 1e-6, "{:?}", a.cam.eye);
+        assert!(a.cam.pitch.abs() < 1e-9, "looking level");
+        // W: a steady walk forward (-z), onto the 0.3 m step
+        keys(&mut a, "w");
+        for _ in 0..30 {
+            a.tick(0.1);
+        }
+        let e = a.cam.eye;
+        assert!((e[2] + 4.2).abs() < 0.05, "3 s at 1.4 m/s: {e:?}");
+        assert!((e[1] - 1.92).abs() < 1e-6, "on the step: {e:?}");
+        // Space stops, Esc ends it
+        keys(&mut a, " ");
+        a.tick(1.0);
+        assert!((a.cam.eye[2] - e[2]).abs() < 1e-9);
+        a.key(Key::Esc);
+        assert!(a.walk.is_none());
+        // . . does the same as /stand
+        a.cam.eye = [0.0, 30.0, 10.0];
+        keys(&mut a, "..");
+        assert!(a.walk.is_some() && (a.cam.eye[1] - 1.62).abs() < 1e-6);
     }
 
     /// The pointer pressed, dragged and let go at picture pixels (through the terminal's cells).
