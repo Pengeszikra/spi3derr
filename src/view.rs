@@ -490,6 +490,8 @@ impl App {
     fn overlays(&mut self) {
         let k = if self.gpu && self.over_frame.is_some() { self.over_k.max(1) } else { 1 };
         let kf = k as f64;
+        // (what needs the picture for the pointer, before the picture is taken to draw on)
+        let blade = self.blade_pose();
         let mut fr = self.over_take(k);
         let cam = fr.cam;
         let img = &mut fr.img;
@@ -584,6 +586,7 @@ impl App {
         }
         // VV: the sketch, the preview, the virtual sphere
         self.vv_marks(&mut fr.img, &cam);
+        self.blade_marks(&mut fr.img, &cam, blade);
         self.over_put(fr, k);
         // a tool: the ring of a turn, the axis of a move or a sizing
         if let Some(t) = self.tool.clone() {

@@ -3,6 +3,7 @@
 pub mod app;
 pub mod area;
 pub mod bevel;
+pub mod blade;
 pub mod car;
 pub mod edit;
 #[allow(dead_code)]

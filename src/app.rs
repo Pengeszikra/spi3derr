@@ -361,6 +361,8 @@ pub struct App {
     pub hud: crate::hud::Hud,
     /// VV, the vector sketch (V V, /vv): its strokes, the preview, the virtual sphere
     pub vv: crate::vv_mode::Vv,
+    /// Y Y: the blade (a katana on the surface; . cuts)
+    pub blade: Option<crate::blade::Blade>,
 }
 
 /// Spider Paint's speed of a level (index.html pace): 1, 2.7, 5.6, 10.6 … for levels 1, 2, 3, 4 (the sign kept).
@@ -459,6 +461,7 @@ impl App {
             job_tick: 0,
             hud: Default::default(),
             vv: Default::default(),
+            blade: None,
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         if let Some(e) = a.scene.edges {
@@ -846,7 +849,7 @@ impl App {
         }
     }
     /// Indices that point past the objects go (after an undo, a delete).
-    fn after_change(&mut self) {
+    pub(crate) fn after_change(&mut self) {
         let n = self.scene.objects.len();
         self.sel.retain(|&i| i < n);
         if matches!(self.target, Some(Tgt::Obj(i)) if i >= n) {
@@ -3149,7 +3152,20 @@ impl App {
                 return;
             }
         }
+        if self.edit.is_none() && self.blade_key(k) {
+            return;
+        }
         if self.edit.is_none() && self.vv_key(k) {
+            return;
+        }
+        // Y Y: the blade
+        if k == Key::Char('y') || k == Key::Char('Y') {
+            if self.last_key.is_some_and(|(lk, t)| matches!(lk, Key::Char('y' | 'Y')) && t.elapsed().as_millis() < 450) {
+                self.last_key = None;
+                self.toggle_blade();
+            } else {
+                self.last_key = Some((k, Instant::now()));
+            }
             return;
         }
         let objects_selected = !self.sel.is_empty();
@@ -4079,6 +4095,37 @@ mod tests {
         assert!(a.scene.objects[o].mesh.faces.len() > 6);
         a.key(Key::Esc);
         assert_eq!(a.scene.objects[o].mesh.faces.len(), 6);
+    }
+
+    #[test]
+    fn the_blade_y_y_lies_on_the_surface_and_cuts_the_smaller_part_away() {
+        let mut a = app("bridge");
+        a.command("/new");
+        a.draw(100, 32);
+        keys(&mut a, "q");
+        let o = a.edit.as_ref().unwrap().obj;
+        keys(&mut a, "q");
+        let v0 = crate::blade::measure(&a.scene.objects[o].mesh);
+        // the cross above the middle: the cut runs across the cube's upper part
+        let fr = a.frame.as_ref().unwrap();
+        let (w, h) = (fr.img.w, fr.img.h);
+        let (cx, cy) = (w / 2, h / 2 - h / 10);
+        a.mouse = Some((a.pic_rect.0 + cx, cy / 2));
+        a.draw(100, 32);
+        keys(&mut a, "yy");
+        assert!(a.blade.is_some());
+        let p = a.blade_pose().expect("the blade lies on the cube");
+        assert_eq!(p.obj, o);
+        keys(&mut a, ".");
+        let m = &a.scene.objects[o].mesh;
+        assert!(crate::blade::closed(m), "the cut solid stays closed");
+        let v1 = crate::blade::measure(m);
+        assert!(v1 < v0 - 1e-6 && v1 > v0 * 0.5 - 1e-6, "{v0} -> {v1}");
+        keys(&mut a, "u");
+        assert!((crate::blade::measure(&a.scene.objects[o].mesh) - v0).abs() < 1e-9);
+        // Esc: away
+        a.key(Key::Esc);
+        assert!(a.blade.is_none());
     }
 
     #[test]

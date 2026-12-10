@@ -28,6 +28,13 @@ Add / take the object under the cross to the selection
 
 Turn the selection (or the object under the cross) 15° round the vertical axis, each round its own foot; with Shift (< >) 90°
 
+### Y Y
+
+The blade (two quick Y): a katana lies on the surface the cross points at, across the view. **,** turns it 15° round
+the surface's up, **<** **>** 90°; **.** sends it down: the object under it is cut along the plane of its flat, through
+its foot. A closed solid is cut into closed halves (the cut face gets the current material), an open surface is only cut
+through. The smaller side goes, the bigger stays; U takes it back. Esc or Y Y again: the blade away
+
 ### Ctrl+D
 
 Duplicate: a copy that is moved at once (Esc takes the copy back)
