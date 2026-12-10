@@ -2,6 +2,7 @@
 // the programs built on it (spi3desker, the desktop window with GPU rendering). The terminal program is main.rs.
 pub mod app;
 pub mod area;
+pub mod bevel;
 pub mod car;
 pub mod edit;
 #[allow(dead_code)]

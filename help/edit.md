@@ -34,6 +34,14 @@ Turn about the middle of the selection, round the view's axis (X Y Z: a world ax
 
 Push the selected faces out: a wall joins them to where they were (only round the outline of faces that touch), and they move at once (type the distance). A flat region moves along its normal (X Y Z lock it); a curved one, such as a band round a barrel, moves every point along its own normal at an even thickness: pull the pointer away from the selection to push it out, toward it to push it in
 
+### Ctrl+B
+
+Bevel: the selected lines (2), the lines between the selected points (1), the outline of the selected faces (3) or the
+line under the cross become a rounded strip, as Blender's Ctrl+B. Move the pointer away from where it started to widen it
+(or type the width in metres, ← → widen by the pixel); ↑ ↓ or the wheel: the segments (1 is a flat chamfer). The width
+stops where the cuts would cross. Concave corners, flat lines and points where convex and concave lines meet stay closed.
+Enter or a click keeps it, Esc takes it back
+
 ### F
 
 Fill: the selected points (1) or the points of the selected lines (2) become a new face, facing away from the object

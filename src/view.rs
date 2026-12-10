@@ -714,12 +714,13 @@ impl App {
         let w = g.w - x0;
         g.fill(x0, y, w, 1, BAR);
         let s = if let Some(t) = &self.tool {
-            let axes = if t.kind == Kind::Turn { "X Y Z V axis" } else { "X Y Z axis" };
+            let axes = match t.kind { Kind::Turn => "X Y Z V axis", Kind::Bevel => "the width by the pointer", _ => "X Y Z axis" };
             let pivot = if matches!(t.scope, Scope::Objects(_)) && t.kind != Kind::Grab { " · C pivot" } else { "" };
             let keys = match t.kind {
                 Kind::Turn => "← → 15° (⇧ 1°) · ↑ ↓ 90° · ⇧ drag snaps 15°",
                 Kind::Size => "← → or ↑ ↓ 10 %",
                 Kind::Grab => "arrows nudge",
+                Kind::Bevel => "↑ ↓ or the wheel: segments · ← → widen",
             };
             let typed = if t.typed.is_empty() { "type a number".to_string() } else { format!("typed {}", t.typed) };
             format!("{} · {axes}{pivot} · {typed} · {keys} · Enter/click keep · Esc back", t.said)

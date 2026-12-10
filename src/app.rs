@@ -2,6 +2,7 @@
 // tools outside the edit mode (G move, R turn, S size, M put down, Ctrl+D copy, Shift+X delete, B select…), the edit
 // mode (Q), the store (7), the palette (P), the help (?), and the Enter box (find a target, or a /command).
 // The drawing is in view.rs.
+use crate::bevel;
 use crate::car::{self, Car, Pedal};
 use crate::ship::{self, Ship};
 use crate::edit::{self, Mode, Sel, Xf};
@@ -101,6 +102,8 @@ pub enum Kind {
     Grab,
     Turn,
     Size,
+    /// Ctrl+B in the edit mode: the lines bevelled, the width by the pointer (or typed), ↑ ↓ the segments
+    Bevel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +160,9 @@ pub struct Tool {
     pub snap: bool,
     /// what it did (for the line under the picture)
     pub said: String,
+    /// Ctrl+B: the lines bevelled and the segments of the strip
+    pub lines: Vec<(u32, u32)>,
+    pub segs: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -1226,6 +1232,8 @@ impl App {
             keys: 0.0,
             snap: false,
             said: String::new(),
+            lines: vec![],
+            segs: 1,
         });
         // a turn needs the pointer away from the pivot: started on it, the pointer's first move sets the start
         self.apply_tool();
@@ -1362,6 +1370,7 @@ impl App {
                 };
                 (Xf::Size(piv, k3), format!("size ×{f} {}· from {}", t.axis.filter(|c| "xyz".contains(*c)).map(|c| format!("along {c} ")).unwrap_or_default(), t.pivot.name()))
             }
+            Kind::Bevel => (Xf::Move([0.0; 3]), t.said.clone()),
         }
     }
 
@@ -1371,6 +1380,18 @@ impl App {
             return;
         }
         let mut said = String::new();
+        if t.kind == Kind::Bevel {
+            if let Scope::Points(o, _) = &t.scope {
+                let (m, s) = self.tool_bevel(&t);
+                if let Some(ob) = self.scene.objects.get_mut(*o) {
+                    ob.mesh = m;
+                }
+                if let Some(tt) = &mut self.tool {
+                    tt.said = s;
+                }
+            }
+            return;
+        }
         match &t.scope {
             Scope::Objects(v) => {
                 for (k, &i) in v.iter().enumerate() {
@@ -1525,8 +1546,87 @@ impl App {
         out
     }
 
+    /// Ctrl+B at work: the original mesh bevelled by the width the pointer (or the typed number) gives.
+    fn tool_bevel(&self, t: &Tool) -> (Mesh, String) {
+        let orig = t.orig[0].clone();
+        let typed: Option<f64> = t.typed.parse().ok();
+        let w = match (typed, self.frame.as_ref()) {
+            (Some(v), _) => v,
+            (None, Some(fr)) => {
+                let z = fr.cam.to_view(t.center)[2].max(fr.cam.near);
+                let (dx, dy) = (t.m.0 - t.m0.0, t.m.1 - t.m0.1);
+                (dx * dx + dy * dy).sqrt() * z / fr.cam.k
+            }
+            (None, None) => 0.0,
+        };
+        let n = t.lines.len();
+        let lines = if n == 1 { "1 line".to_string() } else { format!("{n} lines") };
+        if !(w > 0.0) {
+            return (orig, format!("bevel {lines} · move the pointer away (or type the width) · ↑ ↓ segments: {}", t.segs));
+        }
+        match bevel::bevel(&orig, &t.lines, w, t.segs) {
+            Ok(r) => {
+                let cut = if r.width < w - 1e-12 { " (as wide as it can be)" } else { "" };
+                (r.mesh, format!("bevel {lines} · {}{cut} · {} segment{}", crate::view::metres(r.width), t.segs, if t.segs == 1 { "" } else { "s" }))
+            }
+            Err(e) => (orig, format!("bevel: {e}")),
+        }
+    }
+
+    /// Ctrl+B in the edit mode: the selected lines (2), the lines between the selected points (1), the outline of the
+    /// selected faces (3), or the line under the cross.
+    fn start_bevel(&mut self) {
+        let Some(e) = self.edit.clone() else { return };
+        let m = &self.scene.objects[e.obj].mesh;
+        let mut lines: Vec<(u32, u32)> = match e.mode {
+            Mode::Lines => e.sel.lines.clone(),
+            Mode::Points => edit::lines(m).into_iter().filter(|l| e.sel.points.contains(&l.0) && e.sel.points.contains(&l.1)).collect(),
+            Mode::Faces => {
+                let mut c: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+                for &fi in &e.sel.faces {
+                    let f = &m.faces[fi];
+                    for k in 0..f.v.len() {
+                        *c.entry(edit::line_key(f.v[k], f.v[(k + 1) % f.v.len()])).or_default() += 1;
+                    }
+                }
+                let mut v: Vec<(u32, u32)> = c.into_iter().filter(|x| x.1 == 1).map(|x| x.0).collect();
+                v.sort();
+                v
+            }
+        };
+        if lines.is_empty() {
+            self.cursor_item(Some(Mode::Lines));
+            if let Some(ed) = self.edit.as_ref() {
+                if ed.mode == Mode::Lines {
+                    lines = ed.sel.lines.clone();
+                }
+            }
+        }
+        if lines.is_empty() {
+            return self.note("Ctrl+B bevels lines: select lines (2), points (1) or faces (3), or put the cross on a line");
+        }
+        let pts: Vec<u32> = {
+            let mut p: Vec<u32> = lines.iter().flat_map(|l| [l.0, l.1]).collect();
+            p.sort();
+            p.dedup();
+            p
+        };
+        self.push_undo();
+        self.start_tool_on(Kind::Bevel, Scope::Points(e.obj, pts), false);
+        if let Some(t) = &mut self.tool {
+            t.lines = lines;
+        }
+        self.apply_tool();
+    }
+
     pub fn confirm_tool(&mut self) {
         if let Some(t) = self.tool.take() {
+            if t.kind == Kind::Bevel {
+                // (the old indices mean nothing in the bevelled mesh)
+                if let Some(ed) = self.edit.as_mut() {
+                    ed.sel.clear();
+                }
+            }
             let s = t.said.clone();
             self.note(format!("{s} · kept (U takes it back)"));
         }
@@ -1544,6 +1644,25 @@ impl App {
     fn tool_key(&mut self, k: Key) -> bool {
         let Some(t) = self.tool.as_mut() else { return false };
         let kind = t.kind;
+        if kind == Kind::Bevel {
+            match k {
+                Key::Up | Key::ShiftUp => t.segs = (t.segs + 1).min(32),
+                Key::Down | Key::ShiftDown => t.segs = t.segs.saturating_sub(1).max(1),
+                Key::Left | Key::ShiftLeft | Key::Right | Key::ShiftRight => {
+                    let n = if matches!(k, Key::ShiftLeft | Key::ShiftRight) { 0.25 } else { 1.0 };
+                    t.m.0 += if matches!(k, Key::Left | Key::ShiftLeft) { -n } else { n };
+                }
+                Key::Char(c @ ('x' | 'y' | 'z' | 'X' | 'Y' | 'Z' | 'v' | 'V' | 'c' | 'C')) => {
+                    let _ = c;
+                    return true;
+                }
+                _ => {}
+            }
+            if matches!(k, Key::Up | Key::ShiftUp | Key::Down | Key::ShiftDown | Key::Left | Key::ShiftLeft | Key::Right | Key::ShiftRight) {
+                self.apply_tool();
+                return true;
+            }
+        }
         match k {
             Key::Enter => {
                 self.confirm_tool();
@@ -1591,6 +1710,7 @@ impl App {
                 match kind {
                     Kind::Turn => t.keys += sign * if vertical { 90.0 } else if shift { 1.0 } else { 15.0 },
                     Kind::Size => t.keys += sign * if shift { 0.1 } else { 1.0 },
+                    Kind::Bevel => {}
                     Kind::Grab => {
                         let n = if shift { 5.0 } else { 1.0 };
                         if vertical {
@@ -1791,6 +1911,7 @@ impl App {
             Key::Char('g') => self.start_tool(Kind::Grab),
             Key::Char('s') => self.start_tool(Kind::Size),
             Key::Char('r') => self.start_tool(Kind::Turn),
+            Key::Ctrl('b') => self.start_bevel(),
             Key::Char('e') => {
                 if e.sel.faces.is_empty() || e.mode != Mode::Faces {
                     self.cursor_item(Some(Mode::Faces));
@@ -3201,7 +3322,7 @@ impl App {
         if wheel {
             if self.tool.is_some() {
                 let k = if button == 0 { Key::Right } else { Key::Left };
-                self.tool_key(if matches!(self.tool.as_ref().map(|t| t.kind), Some(Kind::Size)) { if button == 0 { Key::Up } else { Key::Down } } else { k });
+                self.tool_key(if matches!(self.tool.as_ref().map(|t| t.kind), Some(Kind::Size | Kind::Bevel)) { if button == 0 { Key::Up } else { Key::Down } } else { k });
                 return;
             }
             self.dolly(if button == 0 { 0.12 } else { -0.12 });
@@ -3916,6 +4037,48 @@ mod tests {
         assert!(a.scene.objects.is_empty());
         keys(&mut a, "u");
         assert_eq!(a.scene.objects.len(), 1);
+    }
+
+    #[test]
+    fn ctrl_b_bevels_the_lines_of_the_selected_face_typed_and_with_segments() {
+        let mut a = app("bridge");
+        a.command("/new");
+        a.draw(100, 32);
+        keys(&mut a, "q");
+        let o = a.edit.as_ref().unwrap().obj;
+        let fr = a.frame.as_ref().unwrap();
+        let (w, h) = (fr.img.w, fr.img.h);
+        click(&mut a, (w / 2, h / 4), false);
+        assert_eq!(a.edit.as_ref().unwrap().sel.faces.len(), 1);
+        a.key(Key::Ctrl('b'));
+        assert_eq!(a.tool.as_ref().map(|t| t.kind), Some(Kind::Bevel));
+        assert_eq!(a.tool.as_ref().unwrap().lines.len(), 4);
+        // ↑ ↑: three segments; 0.1 typed; Enter keeps it
+        a.key(Key::Up);
+        a.key(Key::Up);
+        keys(&mut a, "0.1\n");
+        assert!(a.tool.is_none());
+        let m = &a.scene.objects[o].mesh;
+        // 6 faces + 4 strips of 3 rows (the corners go into the side faces), still closed
+        assert!(m.faces.len() >= 6 + 12, "{}", m.faces.len());
+        let mut dir = std::collections::HashSet::new();
+        for f in &m.faces {
+            for k in 0..f.v.len() {
+                assert!(dir.insert((f.v[k], f.v[(k + 1) % f.v.len()])));
+            }
+        }
+        assert!(dir.iter().all(|&(x, y)| dir.contains(&(y, x))), "closed");
+        assert!(a.edit.as_ref().unwrap().sel.is_empty(Mode::Faces));
+        // U takes it back
+        keys(&mut a, "u");
+        assert_eq!(a.scene.objects[o].mesh.faces.len(), 6);
+        // Esc in the middle takes it back too
+        click(&mut a, (w / 2, h / 4), false);
+        a.key(Key::Ctrl('b'));
+        keys(&mut a, "0.2");
+        assert!(a.scene.objects[o].mesh.faces.len() > 6);
+        a.key(Key::Esc);
+        assert_eq!(a.scene.objects[o].mesh.faces.len(), 6);
     }
 
     #[test]

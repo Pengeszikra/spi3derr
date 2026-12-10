@@ -267,6 +267,7 @@ impl App {
                 Kind::Grab => "G",
                 Kind::Turn => "R",
                 Kind::Size => "S",
+                Kind::Bevel => "^B",
             };
             v.push((s.into(), [255, 135, 135]));
         }
