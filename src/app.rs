@@ -4429,7 +4429,32 @@ mod tests {
         // U takes the step back
         keys(&mut a, "u");
         assert_eq!(a.scene.objects[1].mesh, moved);
+        // ▼ dragged down: it keeps shrinking all the way (it never turns into a grow or a lean on the way)
+        a.mouse = None;
+        a.draw(100, 32);
+        keys(&mut a, "gg");
+        let dn = a.gg_handle_px(Handle::Shrink).unwrap();
+        let x0 = a.pic_rect.0;
+        let cell = |p: (f64, f64)| (x0 + p.0 as usize + 1, (p.1 / 2.0) as usize + 1);
+        let (cx, cy) = cell(dn);
+        a.event(Ev::Mouse { b: 0, x: cx, y: cy, release: false });
+        let go = a.gg.as_ref().unwrap().obj;
+        let before = a.scene.objects[go].mesh.clone();
+        let mut last = before.bounds().size()[1];
+        for k in 1..=4 {
+            a.event(Ev::Mouse { b: 32, x: cx, y: cy + 2 * k, release: false });
+            a.draw(100, 32);
+            assert_eq!(a.gg.as_ref().unwrap().drag.as_ref().unwrap().handle, Handle::Shrink);
+            let h = a.scene.objects[go].mesh.bounds().size()[1];
+            assert!(h < last, "step {k}: {h} after {last}");
+            last = h;
+        }
+        a.event(Ev::Mouse { b: 3, x: cx, y: cy + 8, release: true });
+        keys(&mut a, "u");
+        assert_eq!(a.scene.objects[go].mesh, before);
         // Alt + the dot: a copy is dragged away, the original stays
+        a.mouse = None; // (the cross in the middle again: on the box)
+        a.draw(100, 32);
         keys(&mut a, "gg");
         assert!(a.gg.is_some());
         let n0 = a.scene.objects.len();

@@ -55,7 +55,7 @@ fn put(img: &mut Image, x: i64, y: i64, c: [u8; 3]) {
 }
 
 /// A line in picture pixels (Bresenham); with `depth`, only where nothing nearer hides it.
-fn line(img: &mut Image, a: (f64, f64, f64), b: (f64, f64, f64), c: [u8; 3], depth: bool) {
+pub(crate) fn line(img: &mut Image, a: (f64, f64, f64), b: (f64, f64, f64), c: [u8; 3], depth: bool) {
     let (mut x0, mut y0) = (a.0.floor() as i64, a.1.floor() as i64);
     let (x1, y1) = (b.0.floor() as i64, b.1.floor() as i64);
     if (x0 - x1).abs() > 8000 || (y0 - y1).abs() > 8000 {
@@ -736,7 +736,7 @@ impl App {
                 Mode::Lines => "lines",
                 Mode::Faces => "faces",
             };
-            format!("edit {name} · 1 2 3: {mode} · {} selected · A all · G move · R turn · S size · E push out · ^B bevel · ^D double · F fill · N flip · ⇧X delete · ⇧WASDRF fly · Q leave", e.sel.count(e.mode))
+            format!("edit {name} · 1 2 3: {mode} · {} selected · A all · G move · R turn · S size · E push out · ^B bevel · ^D double · F fill · N flip · ⇧X delete · ↑↓←→ fly · Q leave", e.sel.count(e.mode))
         } else if let Some(p) = &self.player {
             let st = &p.story;
             let ch = st.chapter_at(p.t).map(|i| format!(" · {}", st.chapters[i].title)).unwrap_or_default();

@@ -185,6 +185,37 @@ impl App {
         Some(Shape { r, top, rt })
     }
 
+    /// ▲ ▼ on the picture: past the farthest lean arrow's tip, along the up as it shows on screen (so size and lean never
+    /// sit on each other): (▼, ▲, the screen's up there, the triangles' size).
+    fn gg_size_px(&self, cam: &Camera, img_w: usize) -> Option<((f64, f64), (f64, f64), (f64, f64), f64)> {
+        let g = self.gg.as_ref()?;
+        let s = self.gg_shape(cam, img_w)?;
+        let (tx, ty, tz) = cam.project(s.top);
+        if tz <= cam.near {
+            return None;
+        }
+        let reach = (img_w as f64 * 0.022).max(2.5);
+        let eps = cam.to_view(s.top)[2].max(cam.near) * 0.01;
+        let (ux, uy, _) = cam.project(add(s.top, mul(g.n, eps)));
+        let (mut sx, mut sy) = (ux - tx, uy - ty);
+        let l = (sx * sx + sy * sy).sqrt();
+        if l > 1e-9 {
+            sx /= l;
+            sy /= l;
+        } else {
+            (sx, sy) = (0.0, -1.0);
+        }
+        let mut far = reach * 2.0;
+        for k in 0..4 {
+            let (x, y, z) = cam.project(add(s.top, mul(g.axis(k), s.rt * 1.9)));
+            if z > cam.near {
+                far = far.max(((x - tx).powi(2) + (y - ty).powi(2)).sqrt());
+            }
+        }
+        let at = |d: f64| (tx + sx * d, ty + sy * d);
+        Some((at(far + reach * 1.8), at(far + reach * 4.2), (sx, sy), reach * 0.9))
+    }
+
     /// The handles' places on the picture: (handle, screen point) and the ring's polyline.
     fn gg_handles(&self, cam: &Camera, img_w: usize) -> Option<(Vec<(Handle, (f64, f64))>, Vec<(f64, f64)>)> {
         let g = self.gg.as_ref()?;
@@ -205,11 +236,9 @@ impl App {
                 hs.push((Handle::Lean(k), p));
             }
         }
-        if let Some(p) = pr(add(s.top, mul(g.n, s.rt * 1.8))) {
-            hs.push((Handle::Grow, p));
-        }
-        if let Some(p) = pr(sub(s.top, mul(g.n, s.rt * 1.8))) {
-            hs.push((Handle::Shrink, p));
+        if let Some((dn, up, _, _)) = self.gg_size_px(cam, img_w) {
+            hs.push((Handle::Shrink, dn));
+            hs.push((Handle::Grow, up));
         }
         let ring: Vec<(f64, f64)> = (0..=48)
             .filter_map(|k| {
@@ -234,9 +263,15 @@ impl App {
         let reach = (fr.img.w as f64 * 0.022).max(2.5);
         let mut best = (reach, None);
         for (h, q) in hs {
+            // (on a tie the size wins, then the lean: a few pixels of preference)
             let d = dist2(p, q);
-            if d < best.0 {
-                best = (d, Some(h));
+            let score = d - match h {
+                Handle::Grow | Handle::Shrink => reach * 0.3,
+                Handle::Lean(_) => reach * 0.15,
+                _ => 0.0,
+            };
+            if d < reach && score < best.0 {
+                best = (score, Some(h));
             }
         }
         if best.1.is_none() {
@@ -288,6 +323,7 @@ impl App {
     }
 
     pub fn gg_off(&mut self) {
+        self.hud.alt = false;
         if self.gg.take().is_some() {
             self.note("gizmo off");
         }
@@ -386,7 +422,7 @@ impl App {
         let motion = b & 32 != 0;
         let wheel = b & 64 != 0;
         let button = b & 3;
-        let alt = b & 8 != 0;
+        let alt = b & 8 != 0 || self.hud.alt;
         if wheel {
             return false;
         }
@@ -397,6 +433,7 @@ impl App {
             self.push_undo();
             if alt && matches!(h, Handle::Arrow(_) | Handle::Dot) {
                 self.gg_copy();
+                self.hud.alt = false;
             }
             let g = self.gg.as_mut().unwrap();
             let orig = self.scene.objects[g.obj].mesh.clone();
@@ -583,19 +620,29 @@ impl App {
             let (t0, t1) = (k as f64 / 24.0 * std::f64::consts::TAU, (k + 1) as f64 / 24.0 * std::f64::consts::TAU);
             wl(img, side(t0), side(t1), INK);
         }
-        // ▲ ▼ as small triangles standing in the view's plane
-        let (cr, cu, _) = (cam.r, cam.u, cam.f);
-        let tri = |img: &mut Image, c: V3, up: f64, colr: [u8; 3]| {
-            let k = s.rt * 0.45;
-            let a = add(c, mul(cu, k * up));
-            let b = add(sub(c, mul(cu, k * 0.6 * up)), mul(cr, k * 0.8));
-            let d = sub(sub(c, mul(cu, k * 0.6 * up)), mul(cr, k * 0.8));
-            wl(img, a, b, colr);
-            wl(img, b, d, colr);
-            wl(img, d, a, colr);
-        };
-        tri(img, add(s.top, mul(n, s.rt * 1.8)), 1.0, col(Handle::Grow));
-        tri(img, sub(s.top, mul(n, s.rt * 1.8)), -1.0, col(Handle::Shrink));
+        // ▲ ▼ on the picture, along its up, past the lean arrows; a dotted stalk from the circle to them
+        if let Some((dn, up, (sx, sy), t)) = self.gg_size_px(cam, img_w) {
+            let z = cam.near * 1.0001;
+            let l2 = |img: &mut Image, a: (f64, f64), b: (f64, f64), c: [u8; 3]| crate::view::line(img, (a.0, a.1, z), (b.0, b.1, z), c, false);
+            let tri = |img: &mut Image, c: (f64, f64), dir: f64, colr: [u8; 3]| {
+                let (dx, dy) = (sx * dir, sy * dir);
+                let tip = (c.0 + dx * t, c.1 + dy * t);
+                let b1 = (c.0 - dx * t * 0.6 - dy * t * 0.8, c.1 - dy * t * 0.6 + dx * t * 0.8);
+                let b2 = (c.0 - dx * t * 0.6 + dy * t * 0.8, c.1 - dy * t * 0.6 - dx * t * 0.8);
+                l2(img, tip, b1, colr);
+                l2(img, b1, b2, colr);
+                l2(img, b2, tip, colr);
+            };
+            tri(img, dn, -1.0, col(Handle::Shrink));
+            tri(img, up, 1.0, col(Handle::Grow));
+            let (tx, ty, _) = cam.project(s.top);
+            let r0 = ((dn.0 - tx).powi(2) + (dn.1 - ty).powi(2)).sqrt() - t * 1.6;
+            let mut d = (r0 - t * 2.0).max(0.0);
+            while d < r0 {
+                l2(img, (tx + sx * d, ty + sy * d), (tx + sx * (d + 1.0).min(r0), ty + sy * (d + 1.0).min(r0)), INK);
+                d += 3.0;
+            }
+        }
         for k in 0..4 {
             let a = g.axis(k);
             let sd = cross(n, a);

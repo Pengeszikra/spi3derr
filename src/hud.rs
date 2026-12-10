@@ -34,6 +34,8 @@ pub struct Hud {
     /// where each stick is held, -1 … 1 across and up
     pub stick: [[f64; 2]; 2],
     last_swatch: Option<(usize, Instant)>,
+    /// the c+D key with the gizmo on is "alt": the next drag of an arrow or the dot drags a copy
+    pub alt: bool,
 }
 
 /// A ring in the picture's cells: the middle and the radius across (r / 2 rows up and down).
@@ -90,15 +92,18 @@ pub fn layout(pw: usize, ph: usize, mats: usize) -> Layout {
     let step = 6.6;
     let room = sticks[1].cx - sticks[1].r - (sticks[0].cx + sticks[0].r);
     let (mid, base) = if room >= 4.0 * step + 1.0 { ((sticks[0].cx + sticks[1].cx) / 2.0, yb - 1.0) } else { (w / 2.0, sy - rs / 2.0 - 2.0) };
-    let rows: [[(&'static str, Key, f64); 4]; 2] = [
+    // the top row (from Spider-Diorama): gg (the gizmo), c+D (Ctrl+D; "alt" while the gizmo is on), YY (the blade), . (fill,
+    // cut, stand)
+    let rows: [[(&'static str, Key, f64); 4]; 3] = [
+        [("gg", Key::Char('g'), 0.2), ("c+D", Key::Ctrl('d'), -0.2), ("YY", Key::Char('y'), 0.2), (".", Key::Char('.'), 0.5)],
         [("U", Key::Char('u'), 0.3), ("Q", Key::Char('q'), -0.3), ("t", Key::Char('t'), 0.3), ("tab", Key::Tab, 0.6)],
         [("esc", Key::Esc, 0.4), ("V", Key::Char('v'), -0.2), ("0", Key::Char('0'), 0.4), ("spc", Key::Char(' '), 0.7)],
     ];
     let mut keys = vec![];
     for (ri, row) in rows.iter().enumerate() {
         for (ci, (label, key, dy)) in row.iter().enumerate() {
-            let cx = mid + (ci as f64 - 1.5) * step + if ri == 1 { 1.2 } else { -1.2 };
-            let cy = base - if ri == 0 { 3.2 } else { 0.4 } + dy;
+            let cx = mid + (ci as f64 - 1.5) * step + if ri == 2 { 1.2 } else if ri == 1 { -1.2 } else { 0.0 };
+            let cy = base - [6.4, 3.2, 0.4][ri] + dy;
             keys.push(Btn { label, key: *key, ring: Ring { cx, cy, r: rb } });
         }
     }
@@ -246,7 +251,8 @@ impl App {
             label(g, x0 + (s.cx - s_.len() as f64 / 2.0).round().max(0.0) as usize, y, s_);
         }
         for b in &l.keys {
-            let s = if self.gpu { b.label.to_string() } else { format!("({})", b.label) };
+            let lb = if b.label == "c+D" && self.gg.is_some() { if self.hud.alt { "ALT" } else { "alt" } } else { b.label };
+            let s = if self.gpu { lb.to_string() } else { format!("({lb})") };
             let n = s.chars().count() as f64;
             label(g, x0 + (b.ring.cx - n / 2.0).round().max(0.0) as usize, (b.ring.cy - 0.5).round().max(0.0) as usize, &s);
         }
@@ -386,7 +392,21 @@ impl App {
         }
         if let Some(k) = l.keys.iter().find(|k| k.ring.has(px, py)) {
             self.hud.grab = Some(Grab::Press);
-            self.key(k.key);
+            match k.label {
+                // gg: the gizmo on the model under the cross (again: off)
+                "gg" => match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()) {
+                    Some(i) if self.gg.as_ref().is_some_and(|g| g.obj == i) => self.gg_off(),
+                    Some(i) => self.gg_on(i),
+                    None => self.note("gg: put the cross on a model"),
+                },
+                // c+D: Ctrl+D; with the gizmo on, alt: the next drag of an arrow or the dot drags a copy
+                "c+D" if self.gg.is_some() => {
+                    self.hud.alt = !self.hud.alt;
+                    self.note(if self.hud.alt { "alt: the next drag of an arrow or the dot drags a copy" } else { "alt off" });
+                }
+                "YY" => self.toggle_blade(),
+                _ => self.key(k.key),
+            }
             return true;
         }
         let (cx, cy) = (px.floor() as usize, py.floor() as usize);
@@ -472,7 +492,7 @@ mod tests {
         for k in &l.keys {
             assert!(k.ring.cx - k.ring.r > a.cx + a.r && k.ring.cx + k.ring.r < b.cx + 0.1 - b.r + 0.0001 + 0.0, "{k:?}");
         }
-        assert_eq!(l.keys.len(), 8);
+        assert_eq!(l.keys.len(), 12);
         assert_eq!(l.swatches.len(), 8);
     }
 

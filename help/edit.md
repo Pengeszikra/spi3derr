@@ -54,9 +54,10 @@ Turn the selected faces round (with none selected: every face of the object)
 
 Delete the selection: a point with the faces that use it, a line with the faces on it, a face alone
 
-### Shift+W A S D R F
+### ↑ ↓ ← → (or Shift+W A S D R F)
 
-Fly (the plain letters are edit keys)
+Fly: the arrows are W A S D here too, no Shift needed (the plain letters are edit keys); during a move, turn, size or
+bevel they nudge it instead
 
 ### Esc
 
