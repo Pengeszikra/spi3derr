@@ -28,6 +28,18 @@ Add / take the object under the cross to the selection
 
 Turn the selection (or the object under the cross) 15° round the vertical axis, each round its own foot; with Shift (< >) 90°
 
+### G G
+
+The gg gizmo (two quick G) on the model under the cross; again: off. It sits on the model's foot, where it stands on the
+surface below it (its up the surface's up there). The **ring** round the foot: drag along it to turn the model round the
+up (15° steps). The four **arrows**: drag to move along that line, the foot following the surface under it (up and down
+a slope, onto a step). The **dot** in the middle: drag to slide the model over the surface under the pointer (the up
+follows it). A dashed line runs up to a small circle: **▲ ▼** size it (a click: 10 %, a drag up / down: freely), the
+circle's four arrows lean it round its foot (a click: 5°). A handle does not have to be hit exactly: the nearest one
+within reach is taken; a press further off turns the view as always. **Alt + dragging an arrow or the dot** drags a copy
+(the original stays); **Ctrl+D** puts a copy beside it on the surface and the gizmo goes onto the copy. Every drag is one
+undo step; Esc or Enter takes the gizmo off
+
 ### Y Y
 
 The blade (two quick Y): a katana lies on the surface the cross points at, across the view. **,** turns it 15° round

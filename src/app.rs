@@ -361,6 +361,8 @@ pub struct App {
     pub hud: crate::hud::Hud,
     /// VV, the vector sketch (V V, /vv): its strokes, the preview, the virtual sphere
     pub vv: crate::vv_mode::Vv,
+    /// G G: the gizmo on a model
+    pub gg: Option<crate::gizmo::Gg>,
     /// Y Y: the blade (a katana on the surface; . cuts)
     pub blade: Option<crate::blade::Blade>,
 }
@@ -462,6 +464,7 @@ impl App {
             hud: Default::default(),
             vv: Default::default(),
             blade: None,
+            gg: None,
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         if let Some(e) = a.scene.edges {
@@ -817,7 +820,16 @@ impl App {
         }
         self.redo.clear();
     }
+    pub(crate) fn undo_is_empty(&self) -> bool {
+        self.undo.is_empty()
+    }
+    /// The last undo step dropped (it changed nothing).
+    pub(crate) fn drop_undo(&mut self) {
+        self.undo.pop();
+    }
     fn restore(&mut self, s: Snap) {
+        // (the gizmo's foot and up belong to the model as it was)
+        self.gg = None;
         self.scene.objects = s.objects;
         self.scene.palette = s.palette;
         self.mat = self.mat.min(self.scene.palette.len().saturating_sub(1));
@@ -884,6 +896,11 @@ impl App {
         };
         self.hover = None;
         self.solo = self.solo.filter(|i| !gone.contains(i)).map(shift);
+        if self.gg.as_ref().is_some_and(|g| gone.contains(&g.obj)) {
+            self.gg = None;
+        } else if let Some(g) = self.gg.as_mut() {
+            g.obj = shift(g.obj);
+        }
         self.after_change();
     }
 
@@ -3119,7 +3136,23 @@ impl App {
             }
             return;
         }
+        // G G: the first G started a move; the second, soon after, takes it back and puts the gizmo on
+        if matches!(k, Key::Char('g')) && self.edit.is_none() && self.last_key.is_some_and(|(lk, t)| lk == Key::Char('g') && t.elapsed().as_millis() < 450) {
+            if matches!(self.tool.as_ref().map(|t| t.kind), Some(Kind::Grab)) {
+                self.cancel_tool();
+            }
+            self.last_key = None;
+            match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()) {
+                Some(i) if self.gg.as_ref().is_some_and(|g| g.obj == i) => self.gg_off(),
+                Some(i) => self.gg_on(i),
+                None => self.note("gg: put the cross on a model"),
+            }
+            return;
+        }
         if self.tool.is_some() && self.tool_key(k) {
+            return;
+        }
+        if self.edit.is_none() && self.gg_key(k) {
             return;
         }
         if k == Key::Char('?') {
@@ -3330,6 +3363,9 @@ impl App {
         self.mouse = Some((x, y));
         if self.vv_mouse(b, release) {
             self.dirty = true;
+            return;
+        }
+        if self.tool.is_none() && self.edit.is_none() && self.gg_mouse(b, release) {
             return;
         }
         if self.store_open && !motion && !release {
@@ -4126,6 +4162,75 @@ mod tests {
         // Esc: away
         a.key(Key::Esc);
         assert!(a.blade.is_none());
+    }
+
+    /// The pointer pressed, dragged and let go at picture pixels (through the terminal's cells).
+    fn gg_drag(a: &mut App, from: (f64, f64), to: (f64, f64), alt: bool) {
+        let x0 = a.pic_rect.0;
+        let cell = |p: (f64, f64)| (x0 + p.0 as usize + 1, (p.1 / 2.0) as usize + 1);
+        let m = if alt { 8 } else { 0 };
+        let (fx, fy) = cell(from);
+        a.event(Ev::Mouse { b: m, x: fx, y: fy, release: false });
+        let (tx, ty) = cell(to);
+        if (tx, ty) != (fx, fy) {
+            a.event(Ev::Mouse { b: 32 + m, x: (fx + tx) / 2, y: (fy + ty) / 2, release: false });
+            a.draw(100, 32);
+            a.event(Ev::Mouse { b: 32 + m, x: tx, y: ty, release: false });
+            a.draw(100, 32);
+        }
+        a.event(Ev::Mouse { b: 3 + m, x: tx, y: ty, release: true });
+        a.draw(100, 32);
+    }
+
+    #[test]
+    fn the_gg_gizmo_moves_on_the_surface_turns_sizes_and_copies() {
+        use crate::gizmo::Handle;
+        let mut a = app("bridge");
+        a.command("/new");
+        a.scene.objects.push(Object::new("ground", Mesh::cube([40.0, 1.0, 40.0], [0.0, -0.5, 0.0], "m", "#556655")));
+        a.scene.objects.push(Object::new("box", Mesh::cube([1.0, 1.0, 1.0], [0.0, 0.5, 0.0], "m", "#aa7744")));
+        a.cam.eye = [0.0, 4.0, 8.0];
+        a.cam.look_at([0.0, 0.5, 0.0]);
+        a.draw(100, 32);
+        keys(&mut a, "gg");
+        let g = a.gg.clone().expect("the gizmo is on");
+        assert_eq!(g.obj, 1);
+        assert!(len(sub(g.f, [0.0, 0.0, 0.0])) < 1e-6, "{:?}", g.f);
+        assert!(len(sub(g.n, [0.0, 1.0, 0.0])) < 1e-6);
+        assert!(a.tool.is_none(), "the first G's move is taken back");
+        // an arrow: along it, the foot staying on the ground
+        let h = a.gg_handle_px(Handle::Arrow(0)).unwrap();
+        let tip = a.gg_handle_px(Handle::Dot).unwrap();
+        let dir = (h.0 - tip.0, h.1 - tip.1);
+        gg_drag(&mut a, h, (h.0 + dir.0 * 1.5, h.1 + dir.1 * 1.5), false);
+        let b = a.scene.objects[1].mesh.bounds();
+        assert!(b.min[1].abs() < 1e-6, "on the ground: {:?}", b.min);
+        assert!(len(sub(b.foot(), [0.0, 0.0, 0.0])) > 0.3, "moved: {:?}", b.foot());
+        let moved = a.scene.objects[1].mesh.clone();
+        // ▲: a click makes it 10 % bigger about its foot
+        let up = a.gg_handle_px(Handle::Grow).unwrap();
+        gg_drag(&mut a, up, up, false);
+        let s = a.scene.objects[1].mesh.bounds().size();
+        assert!((s[1] - 1.1).abs() < 1e-6, "{s:?}");
+        // U takes the step back
+        keys(&mut a, "u");
+        assert_eq!(a.scene.objects[1].mesh, moved);
+        // Alt + the dot: a copy is dragged away, the original stays
+        keys(&mut a, "gg");
+        assert!(a.gg.is_some());
+        let n0 = a.scene.objects.len();
+        let d = a.gg_handle_px(Handle::Dot).unwrap();
+        gg_drag(&mut a, d, (d.0 + 12.0, d.1 + 6.0), true);
+        assert_eq!(a.scene.objects.len(), n0 + 1);
+        assert_eq!(a.scene.objects[1].mesh, moved);
+        assert!(a.scene.objects[n0].mesh.bounds().min[1].abs() < 1e-6);
+        // Ctrl+D: a copy beside it
+        a.key(Key::Ctrl('d'));
+        assert_eq!(a.scene.objects.len(), n0 + 2);
+        assert_eq!(a.gg.as_ref().unwrap().obj, n0 + 1);
+        // Esc: off
+        a.key(Key::Esc);
+        assert!(a.gg.is_none());
     }
 
     #[test]

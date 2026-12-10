@@ -457,7 +457,7 @@ impl App {
     /// every time (a tool, the edit mode, a story, a brush: they change it as the pointer moves).
     fn frame_key(&self, w: usize, h: usize) -> Option<u64> {
         use std::hash::{Hash, Hasher};
-        if self.tool.is_some() || self.edit.is_some() || self.playing() || self.brush.is_some() || self.preview.is_some() {
+        if self.tool.is_some() || self.edit.is_some() || self.playing() || self.brush.is_some() || self.preview.is_some() || self.gg.as_ref().is_some_and(|g| g.drag.is_some()) {
             return None;
         }
         let mut s = std::collections::hash_map::DefaultHasher::new();
@@ -587,6 +587,8 @@ impl App {
         // VV: the sketch, the preview, the virtual sphere
         self.vv_marks(&mut fr.img, &cam);
         self.blade_marks(&mut fr.img, &cam, blade);
+        let iw = fr.img.w;
+        self.gg_marks(&mut fr.img, &cam, iw);
         self.over_put(fr, k);
         // a tool: the ring of a turn, the axis of a move or a sizing
         if let Some(t) = self.tool.clone() {

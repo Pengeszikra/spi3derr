@@ -8,6 +8,7 @@ pub mod car;
 pub mod edit;
 #[allow(dead_code)]
 pub mod galaxy;
+pub mod gizmo;
 pub mod help;
 pub mod hud;
 pub mod vv;
