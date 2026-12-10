@@ -179,8 +179,9 @@ impl App {
         let px_per_m = cam.k / z;
         let min_r = img_w as f64 * 0.045 / px_per_m;
         let r = (wide * 1.25).max(h * 0.3).max(min_r);
-        let rt = r * 0.3;
-        let top = add(g.f, mul(g.n, h * 1.15 + r * 0.35 + rt));
+        // the top circle: small beside a wide model, a little above its top
+        let rt = (r * 0.3).min((h * 0.35).max(min_r * 0.5));
+        let top = add(g.f, mul(g.n, h * 1.1 + rt * 2.6));
         Some(Shape { r, top, rt })
     }
 

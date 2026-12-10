@@ -203,12 +203,12 @@ impl App {
                 dot(img, a, 0.9);
             }
             // the top mark (where straight ahead is) and the two spokes toward the hub
-            for k in 0..8 {
-                dot(img, turn, 0.9 - 0.06 * k as f64);
-            }
-            for side in [-1.0, 1.0] {
-                for k in 0..10 {
-                    dot(img, turn + side * 1.45, 0.9 - 0.07 * k as f64);
+            let ns = (rx.max(ry) * 0.8).max(10.0) as usize;
+            for k in 0..=ns {
+                let t = k as f64 / ns as f64;
+                dot(img, turn, 0.9 - 0.45 * t);
+                for side in [-1.0, 1.0] {
+                    dot(img, turn + side * 1.45, 0.9 - 0.65 * t);
                 }
             }
         }
