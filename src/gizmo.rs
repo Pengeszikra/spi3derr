@@ -444,13 +444,16 @@ impl App {
                     self.gg_switch();
                 }
             }
-            "" => match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()) {
+            "" => match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()).or(match self.target {
+                Some(crate::app::Tgt::Obj(i)) => Some(i),
+                _ => None,
+            }) {
                 Some(i) if self.gg.is_some() => {
                     let _ = i;
                     self.gg_off()
                 }
                 Some(i) => self.gg_on(i),
-                None => self.note("gg: put the cross on a model"),
+                None => self.note("gg: put the cross on a model (or target one)"),
             },
             "off" => self.gg_off(),
             "copy" | "+" => self.gg_copy_beside(),
