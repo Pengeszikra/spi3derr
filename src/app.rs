@@ -280,6 +280,9 @@ pub struct App {
     pub unit: f64,
     pub target: Option<Tgt>,
     pub sel: Vec<usize>,
+    /// the group that is entered (its path, outermost first; empty: the top of the scene): what a command takes as one
+    /// (a UNIT) is seen from here, see groups.rs
+    pub scope: Vec<String>,
     pub hover: Option<usize>,
     pub mouse: Option<(usize, usize)>,
     pub drag: Option<(usize, usize, bool)>,
@@ -407,6 +410,7 @@ impl App {
             unit: 0.1,
             target: None,
             sel: vec![],
+            scope: vec![],
             hover: None,
             mouse: None,
             drag: None,
@@ -562,17 +566,14 @@ impl App {
 
     pub fn tgt_pos(&self, t: Tgt) -> Option<V3> {
         match t {
-            Tgt::Obj(i) => self.scene.objects.get(i).filter(|o| !o.mesh.positions.is_empty()).map(|o| o.mesh.bounds().center),
+            Tgt::Obj(i) => self.unit_bounds(i).map(|b| b.center),
             Tgt::Sky(i) => self.scene.sky.as_ref().and_then(|s| s.points.get(i)).map(|p| p.at),
         }
     }
     /// The target as a body (its middle and size) for the starship.
     pub fn tgt_body(&self, t: Tgt) -> Option<ship::Body> {
         match t {
-            Tgt::Obj(i) => self.scene.objects.get(i).filter(|o| !o.mesh.positions.is_empty()).map(|o| {
-                let b = o.mesh.bounds();
-                ship::Body { at: b.center, size: b.radius, far: false, galaxy: false }
-            }),
+            Tgt::Obj(i) => self.unit_bounds(i).map(|b| ship::Body { at: b.center, size: b.radius, far: false, galaxy: false }),
             Tgt::Sky(i) => {
                 let s = self.scene.sky.as_ref()?;
                 match i.checked_sub(s.first_obj).and_then(|k| s.bodies.get(k)) {
@@ -590,7 +591,7 @@ impl App {
 
     pub fn tgt_name(&self, t: Tgt) -> String {
         match t {
-            Tgt::Obj(i) => self.scene.objects.get(i).map(|o| o.name.clone()).unwrap_or_default(),
+            Tgt::Obj(i) => self.unit_name(i),
             Tgt::Sky(i) => self.scene.sky.as_ref().and_then(|s| s.points.get(i)).map(|p| if p.kind.is_empty() { p.name.clone() } else { format!("{} · {}", p.name, p.kind) }).unwrap_or_default(),
         }
     }
@@ -611,7 +612,7 @@ impl App {
             self.cam.look_at(p);
             // too close or too far: a view that shows it
             if let Some(Tgt::Obj(i)) = t {
-                let r = self.scene.objects[i].mesh.bounds().radius.max(0.02);
+                let r = self.unit_bounds(i).map(|b| b.radius).unwrap_or(0.0).max(0.02);
                 let d = len(sub(p, self.cam.eye));
                 let want = r / (self.cam.fov / 2.0).tan() * 1.4;
                 if d < r * 1.05 || d > want * 6.0 {
@@ -798,16 +799,17 @@ impl App {
             None
         }
     }
-    /// The objects a tool works on: the selection, else the one under the cross, else the target.
+    /// The objects a tool works on: the selection, else the one under the cross, else the target (each with its group).
     pub fn subjects(&self) -> Vec<usize> {
+        // (a group is one: whatever names a member names its whole unit, seen from the entered group)
         if !self.sel.is_empty() {
-            return self.sel.clone();
+            return self.units_of(&self.sel);
         }
-        if let Some(i) = self.aim_obj() {
-            return vec![i];
+        if let Some(i) = self.aim_obj().filter(|&i| self.in_scope(i)) {
+            return self.unit_of(i);
         }
         if let Some(Tgt::Obj(i)) = self.target {
-            return vec![i];
+            return self.unit_of(i);
         }
         vec![]
     }
@@ -895,6 +897,7 @@ impl App {
                 e.sel.faces.retain(|&f| f < nf);
             }
         }
+        self.heal_scope();
         self.dirty = true;
     }
     fn removed(&mut self, gone: &[usize]) {
@@ -912,10 +915,11 @@ impl App {
         } else if let Some(m) = self.vv.mark.as_mut() {
             m.obj = shift(m.obj);
         }
-        if self.gg.as_ref().is_some_and(|g| gone.contains(&g.obj)) {
+        if self.gg.as_ref().is_some_and(|g| g.objs.iter().any(|i| gone.contains(i))) {
             self.gg = None;
         } else if let Some(g) = self.gg.as_mut() {
             g.obj = shift(g.obj);
+            g.objs = g.objs.iter().map(|&i| shift(i)).collect();
         }
         self.after_change();
     }
@@ -940,8 +944,10 @@ impl App {
         };
         let Some(i) = i else { return self.note(if on { "/lock: target a model, or put the cross on it" } else { "/unlock: target a model, or put the cross on it" }) };
         self.push_undo();
-        self.scene.objects[i].set_locked(on);
-        let n = self.scene.objects[i].name.clone();
+        for k in self.unit_of(i) {
+            self.scene.objects[k].set_locked(on);
+        }
+        let n = self.unit_name(i);
         self.note(if on { format!("{n} locked: it cannot be deleted, moved or edited (only painted) · /unlock frees it") } else { format!("{n} unlocked") });
     }
 
@@ -970,14 +976,7 @@ impl App {
             return self.note("nothing under the cross to copy");
         }
         self.push_undo();
-        let mut fresh = vec![];
-        for &i in &subj {
-            let mut o = self.scene.objects[i].clone();
-            o.name = self.scene.fresh_name(&o.name);
-            o.ghost = false;
-            self.scene.objects.push(o);
-            fresh.push(self.scene.objects.len() - 1);
-        }
+        let fresh = self.copy_objs(&subj);
         self.sel = fresh.clone();
         self.start_tool_on(Kind::Grab, Scope::Objects(fresh), false);
         if let Some(t) = &mut self.tool {
@@ -1020,34 +1019,26 @@ impl App {
     fn put_objects(&mut self, objs: &mut [Object], at: V3, up: V3) -> Vec<String> {
         let mut names = vec![];
         let first = self.scene.objects.len();
-        let group_of = |o: &Object| o.extra.iter().find(|(k, _)| k == "group").and_then(|(_, v)| v.str().map(String::from));
-        let mut groups: Vec<(String, String)> = vec![];
+        // every group of the model gets a fresh name (its members follow it), and the model lands in the entered group
+        let mut renamed: Vec<(String, String)> = vec![];
         for o in objs.iter_mut() {
             o.mesh = edit::place(&o.mesh, at, up);
-            if let Some(g) = group_of(o) {
-                let ng = match groups.iter().find(|(a, _)| a == &g) {
+            let mut path = self.scope.clone();
+            for g in crate::groups::path(o.group()) {
+                let ng = match renamed.iter().find(|(a, _)| a == &g) {
                     Some((_, b)) => b.clone(),
                     None => {
-                        let taken = |n: &str| self.scene.objects.iter().any(|x| x.name == n || x.name.starts_with(&format!("{n}.")) || group_of(x).as_deref() == Some(n));
-                        let mut ng = g.clone();
-                        let mut k = 2;
-                        while taken(&ng) {
-                            ng = format!("{g}-{k}");
-                            k += 1;
-                        }
-                        groups.push((g.clone(), ng.clone()));
+                        let ng = self.fresh_group_name(&g, &renamed.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>());
+                        renamed.push((g.clone(), ng.clone()));
                         ng
                     }
                 };
                 if let Some(rest) = o.name.strip_prefix(&format!("{g}.")) {
                     o.name = format!("{ng}.{rest}");
                 }
-                for (k, v) in o.extra.iter_mut() {
-                    if k == "group" {
-                        *v = crate::json::Json::str_of(&ng);
-                    }
-                }
+                path.push(ng);
             }
+            o.set_group(crate::groups::join(&path));
             o.name = self.scene.fresh_name(&o.name);
             names.push(o.name.clone());
             self.scene.objects.push(o.clone());
@@ -1263,7 +1254,8 @@ impl App {
             Scope::Objects(v) => {
                 let bs: Vec<Bounds> = v.iter().map(|&i| self.scene.objects[i].mesh.bounds()).collect();
                 let all = bs.iter().skip(1).fold(bs[0], |a, b| Bounds::union(&a, b));
-                (all, bs.iter().map(|b| b.foot()).collect())
+                // (each its own foot: a group turns about the foot of the whole group)
+                (all, v.iter().map(|&i| self.unit_bounds(i).map(|b| b.foot()).unwrap_or(bs[0].foot())).collect())
             }
             Scope::Points(o, pts) => {
                 let m = &self.scene.objects[*o].mesh;
@@ -2149,9 +2141,12 @@ impl App {
             let d = if seen { ((x - w / 2.0).powi(2) + (y - h / 2.0).powi(2)).sqrt() } else { 1e9 + len(sub(p, fr.cam.eye)) };
             c.push((t, d));
         };
+        // (one stop a unit: a group is one target, its first object stands for it; inside an entered group only its own)
         for (i, o) in self.scene.objects.iter().enumerate() {
-            if !o.mesh.positions.is_empty() && !self.solo.is_some_and(|s| s != i) {
-                rate(Tgt::Obj(i), o.mesh.bounds().center);
+            if !o.mesh.positions.is_empty() && !self.solo.is_some_and(|s| s != i) && self.in_scope(i) && self.unit_of(i)[0] == i {
+                if let Some(b) = self.unit_bounds(i) {
+                    rate(Tgt::Obj(i), b.center);
+                }
             }
         }
         if let Some(sky) = &self.scene.sky {
@@ -2165,7 +2160,11 @@ impl App {
             return self.note("nothing to target");
         }
         c.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
-        let k = match self.target.and_then(|t| c.iter().position(|x| x.0 == t)) {
+        let lead = match self.target {
+            Some(Tgt::Obj(i)) if i < self.scene.objects.len() => Some(Tgt::Obj(self.unit_of(i)[0])),
+            t => t,
+        };
+        let k = match lead.and_then(|t| c.iter().position(|x| x.0 == t)) {
             Some(k) => (k as i64 + step).rem_euclid(c.len() as i64) as usize,
             None => 0,
         };
@@ -2728,6 +2727,9 @@ impl App {
                 self.story_frame(false);
                 self.note(if on { "the story's camera" } else { "camera free" });
             }
+            "leave" if self.player.is_none() && !self.scope.is_empty() => {
+                self.leave_group();
+            }
             "leave" => {
                 if self.player.take().is_none() {
                     return self.note("no story is open");
@@ -2956,6 +2958,17 @@ impl App {
                 _ => self.note(format!("/vehicle starship · car · none (now: {})", if self.car.is_some() { "car" } else if self.ship.is_some() { "starship" } else { "none" })),
             },
             "stand" => self.stand(),
+            "group" => self.group_now(if arg.trim().is_empty() { None } else { Some(arg.trim()) }),
+            "ungroup" => self.ungroup_now(),
+            "enter" => {
+                if !self.enter_group() {
+                    self.note("/enter: put the cross on a group (Q does the same)");
+                }
+            }
+            "groups" => {
+                let t = self.groups_text();
+                self.note(t);
+            }
             "lock" => self.lock_command(true),
             "unlock" => self.lock_command(false),
             "drive-car" | "drive" => {
@@ -3072,6 +3085,7 @@ impl App {
         self.edit = None;
         self.tool = None;
         self.sel.clear();
+        self.scope.clear();
         self.hover = None;
         self.solo = None;
         self.undo.clear();
@@ -3259,7 +3273,7 @@ impl App {
             }
             self.last_key = None;
             match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()) {
-                Some(i) if self.gg.as_ref().is_some_and(|g| g.obj == i) => self.gg_off(),
+                Some(i) if self.gg.as_ref().is_some_and(|g| g.objs.contains(&i)) => self.gg_off(),
                 Some(i) => self.gg_on(i),
                 None => self.note("gg: put the cross on a model"),
             }
@@ -3382,19 +3396,22 @@ impl App {
                     self.note("free flight");
                 } else if !self.sel.is_empty() {
                     self.sel.clear();
+                } else if self.leave_group() {
                 } else if self.store_open {
                     self.store_open = false;
                 }
             }
-            Key::Char('b') => match self.aim_obj() {
+            Key::Char('b') => match self.aim_obj().filter(|&i| self.in_scope(i)) {
                 Some(i) => {
-                    if let Some(k) = self.sel.iter().position(|&s| s == i) {
-                        self.sel.remove(k);
+                    // (a group is selected and let go as one)
+                    let unit = self.unit_of(i);
+                    if self.sel.contains(&i) {
+                        self.sel.retain(|s| !unit.contains(s));
                     } else {
-                        self.sel.push(i);
+                        self.sel.extend(unit.iter().filter(|u| !self.sel.contains(u)).copied().collect::<Vec<_>>());
                     }
-                    let n = self.sel.len();
-                    self.note(format!("{n} selected · G move · R turn · S size · K keep in the store · Esc clears"));
+                    let n = self.selected_units();
+                    self.note(format!("{n} selected · G move · R turn · S size · K keep in the store · ^G group · Esc clears"));
                 }
                 None => self.sel.clear(),
             },
@@ -3441,7 +3458,13 @@ impl App {
                 self.scene.glow = !self.scene.glow;
                 self.note(if self.scene.glow { "glow on: emitting faces light what is near them" } else { "glow off" });
             }
-            Key::Char('q') => self.enter_edit(),
+            // Q on a group goes into it (its parts are then handled one by one; Esc comes back out); on an object: the edit mode
+            Key::Char('q') => {
+                if !self.enter_group() {
+                    self.enter_edit()
+                }
+            }
+            Key::Ctrl('g') => self.group_now(None),
             Key::Left if self.player.is_some() => self.story_chapter(-1),
             Key::Right if self.player.is_some() => self.story_chapter(1),
             Key::Home if self.player.is_some() => self.story_seek(0.0),
@@ -3618,18 +3641,24 @@ impl App {
                     }
                     return;
                 }
-                match self.aim_obj() {
+                // (a click takes the whole group; inside an entered group only what is in it)
+                match self.aim_obj().filter(|&i| self.in_scope(i)) {
                     Some(i) if shift => {
-                        if let Some(k) = self.sel.iter().position(|&s| s == i) {
-                            self.sel.remove(k);
+                        let unit = self.unit_of(i);
+                        if self.sel.contains(&i) {
+                            self.sel.retain(|s| !unit.contains(s));
                         } else {
-                            self.sel.push(i);
+                            self.sel.extend(unit.iter().filter(|u| !self.sel.contains(u)).copied().collect::<Vec<_>>());
                         }
                     }
                     Some(i) => {
-                        self.sel = vec![i];
-                        let n = self.scene.objects[i].name.clone();
-                        self.note(format!("{n} · G move · R turn · S size · , . turn 15° · K keep · Shift+X delete"));
+                        self.sel = self.unit_of(i);
+                        let n = self.unit_name(i);
+                        if self.sel.len() > 1 {
+                            self.note(format!("group {n} · G move · R turn · S size · , . turn 15° · K keep · Shift+X delete · Q goes into it"));
+                        } else {
+                            self.note(format!("{n} · G move · R turn · S size · , . turn 15° · K keep · Shift+X delete"));
+                        }
                     }
                     None => {
                         if let Some(t @ Tgt::Sky(_)) = self.aim_tgt() {
@@ -4470,6 +4499,138 @@ mod tests {
         // Esc: off
         a.key(Key::Esc);
         assert!(a.gg.is_none());
+    }
+
+    /// two boxes and a ball-ish box on a ground: `table` = top + leg (a group), `lamp` loose
+    fn grouped() -> App {
+        let mut a = app("bridge");
+        a.command("/new");
+        a.scene.objects.push(Object::new("ground", Mesh::cube([40.0, 1.0, 40.0], [0.0, -0.5, 0.0], "m", "#556655")));
+        a.scene.objects.push(Object::new("top", Mesh::cube([2.0, 0.2, 1.0], [0.0, 1.0, 0.0], "m", "#aa7744")));
+        a.scene.objects.push(Object::new("leg", Mesh::cube([0.2, 0.9, 0.2], [0.0, 0.45, 0.0], "m", "#aa7744")));
+        a.scene.objects.push(Object::new("lamp", Mesh::cube([0.3, 0.6, 0.3], [3.0, 0.3, 0.0], "m", "#ffee88")));
+        a.scene.objects[0].set_locked(true);
+        a.scene.objects[1].set_group(Some("table".into()));
+        a.scene.objects[2].set_group(Some("table".into()));
+        a.cam.eye = [0.0, 4.0, 9.0];
+        a.cam.look_at([0.0, 0.8, 0.0]);
+        a.draw(100, 32);
+        a
+    }
+
+    #[test]
+    fn a_group_is_handled_as_one_object() {
+        let mut a = grouped();
+        // a click on a member selects the whole group; the status line counts it as one
+        let c = cell_of(&a, 1);
+        click(&mut a, c, false);
+        assert_eq!(a.sel, vec![1, 2]);
+        assert_eq!(a.selected_units(), 1);
+        assert_eq!(a.unit_name(2), "table");
+        // G along x, typed: both members move by the same
+        let before: Vec<Mesh> = a.scene.objects.iter().map(|o| o.mesh.clone()).collect();
+        keys(&mut a, "gx2\n");
+        for i in [1, 2] {
+            let d = sub(a.scene.objects[i].mesh.bounds().center, before[i].bounds().center);
+            assert!(len(sub(d, [2.0, 0.0, 0.0])) < 1e-9, "{i}: {d:?}");
+        }
+        assert_eq!(a.scene.objects[3].mesh, before[3]);
+        keys(&mut a, "u");
+        // , turns the group about the foot of the whole group, not each part about its own
+        keys(&mut a, "<");
+        let leg = a.scene.objects[2].mesh.bounds().center;
+        let top = a.scene.objects[1].mesh.bounds();
+        assert!(len(sub([leg[0], 0.0, leg[2]], [0.0; 3])) < 1e-9 && (top.size()[2] - 2.0).abs() < 1e-9, "{leg:?} {:?}", top.size());
+        keys(&mut a, "u");
+        // Ctrl+D: a copy of the whole group under a fresh group name, beside the original in the tree
+        a.key(Key::Ctrl('d'));
+        a.key(Key::Enter);
+        assert_eq!(a.scene.objects.len(), 6);
+        assert_eq!((a.scene.objects[4].group(), a.scene.objects[5].group()), ("table-1", "table-1"));
+        assert_eq!(a.sel, vec![4, 5]);
+        // Shift+X deletes the whole copy
+        a.key(Key::Char('X'));
+        assert_eq!(a.scene.objects.len(), 4);
+        // Tab stops once at the group
+        a.sel.clear();
+        let mut stops = vec![];
+        for _ in 0..3 {
+            a.key(Key::Tab);
+            stops.push(a.tgt_name(a.target.unwrap()));
+        }
+        stops.sort();
+        assert_eq!(stops, ["ground", "lamp", "table"]);
+        a.key(Key::Esc);
+        // /lock locks all of it
+        a.target = Some(Tgt::Obj(2));
+        a.command("/lock");
+        assert!(a.scene.objects[1].locked() && a.scene.objects[2].locked() && !a.scene.objects[3].locked());
+        a.command("/unlock");
+        assert!(!a.scene.objects[1].locked());
+    }
+
+    #[test]
+    fn groups_nest_are_entered_left_and_taken_apart() {
+        let mut a = grouped();
+        // table + lamp → room (the table goes in whole)
+        a.sel = vec![1, 3];
+        a.command("/group room");
+        assert_eq!(a.scene.objects.iter().map(|o| o.group().to_string()).collect::<Vec<_>>(), ["", "room/table", "room/table", "room"]);
+        assert_eq!(a.unit_of(3), vec![1, 2, 3]);
+        assert!(a.groups_text().contains("room(table(2 objects), 1 object)"), "{}", a.groups_text());
+        a.sel.clear();
+        // Q on it goes into it: there the table is one unit and the lamp another
+        a.draw(100, 32);
+        keys(&mut a, "q");
+        assert_eq!(a.scope, ["room"]);
+        assert!(a.edit.is_none());
+        assert_eq!(a.unit_of(1), vec![1, 2]);
+        assert_eq!(a.unit_of(3), vec![3]);
+        // a thing put down inside lands in the entered group
+        keys(&mut a, "q");
+        assert_eq!(a.scope, ["room", "table"]);
+        assert_eq!(a.unit_of(1), vec![1]);
+        // Esc comes out a level at a time
+        a.key(Key::Esc);
+        assert_eq!(a.scope, ["room"]);
+        // /ungroup takes the table apart by one level: its parts are the room's own now
+        a.sel = vec![1];
+        a.command("/ungroup");
+        assert_eq!(a.scene.objects[1].group(), "room");
+        assert_eq!(a.scene.objects[2].group(), "room");
+        keys(&mut a, "u");
+        assert_eq!(a.scene.objects[1].group(), "room/table");
+        a.sel.clear();
+        a.key(Key::Esc);
+        assert!(a.scope.is_empty());
+        // deleting the entered group leaves no dangling scope
+        a.scope = vec!["room".into()];
+        a.sel = vec![1, 2, 3];
+        a.scope.clear();
+        a.key(Key::Char('X'));
+        assert_eq!(a.scene.objects.len(), 1);
+    }
+
+    #[test]
+    fn the_gg_gizmo_takes_the_whole_group() {
+        use crate::gizmo::Handle;
+        let mut a = grouped();
+        keys(&mut a, "gg");
+        let g = a.gg.clone().expect("the gizmo is on");
+        assert_eq!(g.objs, vec![1, 2]);
+        assert!(len(sub(g.f, [0.0, 0.0, 0.0])) < 1e-6, "the foot of the whole table: {:?}", g.f);
+        let before: Vec<V3> = [1, 2].iter().map(|&i| a.scene.objects[i].mesh.bounds().center).collect();
+        let h = a.gg_handle_px(Handle::Arrow(0)).unwrap();
+        let dot = a.gg_handle_px(Handle::Dot).unwrap();
+        gg_drag(&mut a, h, (h.0 + (h.0 - dot.0), h.1 + (h.1 - dot.1)), false);
+        let d1 = sub(a.scene.objects[1].mesh.bounds().center, before[0]);
+        let d2 = sub(a.scene.objects[2].mesh.bounds().center, before[1]);
+        assert!(len(d1) > 0.3 && len(sub(d1, d2)) < 1e-9, "{d1:?} {d2:?}");
+        // Ctrl+D: the copy is a whole group, the gizmo on it
+        a.key(Key::Ctrl('d'));
+        assert_eq!(a.scene.objects.len(), 6);
+        assert_eq!(a.gg.as_ref().unwrap().objs, vec![4, 5]);
+        assert_eq!(a.scene.objects[4].group(), "table-1");
     }
 
     #[test]

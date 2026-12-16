@@ -98,6 +98,16 @@ impl Object {
     pub fn locked(&self) -> bool {
         self.extra.iter().any(|(k, v)| k == "locked" && matches!(v, Json::Bool(true)))
     }
+    /// The path of the groups it is in, outermost first, joined with '/' ("room/table"; "" in none): see groups.rs.
+    pub fn group(&self) -> &str {
+        self.extra.iter().find(|(k, _)| k == "group").and_then(|(_, v)| v.str()).unwrap_or("")
+    }
+    pub fn set_group(&mut self, g: Option<String>) {
+        self.extra.retain(|(k, _)| k != "group");
+        if let Some(g) = g.filter(|g| !g.is_empty()) {
+            self.extra.push(("group".into(), Json::Str(g)));
+        }
+    }
     pub fn set_locked(&mut self, on: bool) {
         self.extra.retain(|(k, _)| k != "locked");
         if on {

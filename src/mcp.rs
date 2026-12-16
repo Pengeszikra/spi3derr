@@ -119,6 +119,16 @@ fn find(a: &App, name: &str) -> Result<usize, String> {
     o.iter().position(|x| x.name == name).or_else(|| o.iter().position(|x| x.name.eq_ignore_ascii_case(name))).ok_or_else(|| format!("no object called {name:?} (state lists them)"))
 }
 
+/// The objects a name stands for: the object of that name, or every member of the group of that name (a group is handled
+/// exactly as one object).
+fn find_all(a: &App, name: &str) -> Result<Vec<usize>, String> {
+    if let Ok(i) = find(a, name) {
+        return Ok(vec![i]);
+    }
+    let g = a.group_members(name);
+    if g.is_empty() { Err(format!("no object or group called {name:?} (state lists them)")) } else { Ok(g) }
+}
+
 fn paint(mesh: &mut Mesh, mat: Option<&str>, color: Option<&str>) {
     for f in &mut mesh.faces {
         if mat.is_some() || color.is_some() {
@@ -193,35 +203,46 @@ fn call(a: &mut App, name: &str, args: &Json) -> Result<Vec<Json>, String> {
             add(a, s("name").unwrap_or("mesh"), Mesh { positions, faces })
         }
         "transform" => {
-            let i = find(a, s("name").ok_or("name")?)?;
+            let name = s("name").ok_or("name")?;
+            let objs = find_all(a, name)?;
             a.push_undo();
-            let m = &mut a.scene.objects[i].mesh;
-            let foot = m.bounds().foot();
+            // (a group moves, turns and sizes as one: from the foot and round the centre of all of it)
+            let all = |a: &App| a.bounds_of(&objs).unwrap_or_else(crate::mesh::Bounds::empty);
+            let foot = all(a).foot();
             if let Some(k) = args.get("scale").num().map(|k| [k; 3]).or_else(|| v3(args.get("scale"))) {
-                for p in &mut m.positions {
-                    *p = [foot[0] + (p[0] - foot[0]) * k[0], foot[1] + (p[1] - foot[1]) * k[1], foot[2] + (p[2] - foot[2]) * k[2]];
+                for &i in &objs {
+                    for p in &mut a.scene.objects[i].mesh.positions {
+                        *p = [foot[0] + (p[0] - foot[0]) * k[0], foot[1] + (p[1] - foot[1]) * k[1], foot[2] + (p[2] - foot[2]) * k[2]];
+                    }
                 }
             }
             if let Some(d) = args.get("rotate_y").num() {
                 let (sn, cs) = (-d * DEG).sin_cos(); // (positive: counter-clockwise seen from above, as 3Draft)
-                let c = m.bounds().center;
-                for p in &mut m.positions {
-                    let (x, z) = (p[0] - c[0], p[2] - c[2]);
-                    *p = [c[0] + x * cs + z * sn, p[1], c[2] - x * sn + z * cs];
+                let c = all(a).center;
+                for &i in &objs {
+                    for p in &mut a.scene.objects[i].mesh.positions {
+                        let (x, z) = (p[0] - c[0], p[2] - c[2]);
+                        *p = [c[0] + x * cs + z * sn, p[1], c[2] - x * sn + z * cs];
+                    }
                 }
             }
             if let Some(d) = v3(args.get("move")) {
-                m.translate(d);
+                for &i in &objs {
+                    a.scene.objects[i].mesh.translate(d);
+                }
             }
             if let Some(t) = v3(args.get("foot_to")) {
-                let f = m.bounds().foot();
-                m.translate(sub(t, f));
+                let d = sub(t, all(a).foot());
+                for &i in &objs {
+                    a.scene.objects[i].mesh.translate(d);
+                }
             }
-            let b = m.bounds();
-            Ok(vec![text(&format!("{}: centre {:?}, size {:?}", a.scene.objects[i].name, round3(b.center), round3(b.size())))])
+            let b = all(a);
+            Ok(vec![text(&format!("{name}: centre {:?}, size {:?}", round3(b.center), round3(b.size())))])
         }
         "recolor" => {
-            let i = find(a, s("name").ok_or("name")?)?;
+            let name = s("name").ok_or("name")?;
+            let objs = find_all(a, name)?;
             let mat = s("mat");
             check_mat(a, mat)?;
             let color = color_arg(args.get("color"))?;
@@ -229,17 +250,80 @@ fn call(a: &mut App, name: &str, args: &Json) -> Result<Vec<Json>, String> {
                 return Err("color (#rrggbb) or mat".into());
             }
             a.push_undo();
-            paint(&mut a.scene.objects[i].mesh, mat, color.as_deref());
-            Ok(vec![text(&format!("{} recoloured", a.scene.objects[i].name))])
+            for &i in &objs {
+                paint(&mut a.scene.objects[i].mesh, mat, color.as_deref());
+            }
+            Ok(vec![text(&format!("{name} recoloured"))])
         }
         "remove" => {
-            let i = find(a, s("name").ok_or("name")?)?;
+            let name = s("name").ok_or("name")?;
+            let mut objs = find_all(a, name)?;
             a.push_undo();
-            let o = a.scene.objects.remove(i);
+            objs.sort_unstable();
+            for &i in objs.iter().rev() {
+                a.scene.objects.remove(i);
+            }
             a.sel.clear();
             a.target = None;
             a.solo = None;
-            Ok(vec![text(&format!("{} removed", o.name))])
+            a.gg = None;
+            a.heal_scope();
+            Ok(vec![text(&format!("{name} removed"))])
+        }
+        "group" => {
+            let name = s("name").ok_or("name: the new group's name")?;
+            if !crate::groups::valid_name(name) {
+                return Err("name: a group name without / (at most 64 letters)".into());
+            }
+            if !a.group_members(name).is_empty() || a.scene.objects.iter().any(|o| o.name == name) {
+                return Err(format!("{name:?} is taken (an object or a group has it)"));
+            }
+            let mut objs: Vec<usize> = vec![];
+            for m in args.get("members").arr() {
+                let n = m.str().ok_or("members: the names of objects or groups")?;
+                for i in find_all(a, n)? {
+                    if !objs.contains(&i) {
+                        objs.push(i);
+                    }
+                }
+            }
+            if objs.is_empty() {
+                return Err("members: the names of the objects or groups it takes in".into());
+            }
+            // (made at the top of the scene; a group among the members goes into it whole, an object out of another group
+            // too: the nearest group all the members share holds the new one)
+            let paths: Vec<Vec<String>> = objs.iter().map(|&i| crate::groups::path(a.scene.objects[i].group())).collect();
+            let named: Vec<&str> = args.get("members").arr().iter().filter_map(|m| m.str()).collect();
+            let mut common = paths[0].clone();
+            for p in &paths {
+                let k = common.iter().zip(p).take_while(|(x, y)| x == y).count();
+                common.truncate(k);
+            }
+            // (a member named as a group keeps its own name in the path: the shared part stops above it)
+            while common.last().is_some_and(|l| named.contains(&l.as_str())) {
+                common.pop();
+            }
+            a.push_undo();
+            for &i in &objs {
+                let g = crate::groups::into(a.scene.objects[i].group(), &common, name);
+                a.scene.objects[i].set_group(g);
+            }
+            a.dirty = true;
+            Ok(vec![text(&format!("group {name}: {} objects, handled as one (transform, recolor, remove take the group's name)", objs.len()))])
+        }
+        "ungroup" => {
+            let name = s("name").ok_or("name: the group's name")?;
+            let at = crate::groups::path_of(a.scene.objects.iter().map(|o| o.group()), name).ok_or_else(|| format!("no group called {name:?}"))?;
+            a.push_undo();
+            for o in a.scene.objects.iter_mut() {
+                if crate::groups::in_group(o.group(), &at) {
+                    let g = crate::groups::without(o.group(), &at);
+                    o.set_group(g);
+                }
+            }
+            a.heal_scope();
+            a.dirty = true;
+            Ok(vec![text(&format!("{name} ungrouped: its objects (and the groups in it) stand on their own"))])
         }
         "camera" => {
             if a.car.is_some() {
@@ -263,7 +347,7 @@ fn call(a: &mut App, name: &str, args: &Json) -> Result<Vec<Json>, String> {
             if let Some(t) = v3(args.get("look_at")) {
                 a.cam.look_at(t);
             } else if let Some(n) = s("look_at_object") {
-                let c = a.scene.objects[find(a, n)?].mesh.bounds().center;
+                let c = a.bounds_of(&find_all(a, n)?).ok_or("an empty object")?.center;
                 a.cam.look_at(c);
             }
             a.vel = [0.0; 3];
@@ -400,7 +484,11 @@ fn state(a: &App) -> Json {
         .take(300)
         .map(|o| {
             let ob = o.mesh.bounds();
-            Json::obj_from(vec![("name", Json::str_of(&o.name)), ("faces", Json::Num(o.mesh.faces.len() as f64)), ("center", Json::nums(&round3(ob.center))), ("size", Json::nums(&round3(ob.size())))])
+            let mut v = vec![("name", Json::str_of(&o.name)), ("faces", Json::Num(o.mesh.faces.len() as f64)), ("center", Json::nums(&round3(ob.center))), ("size", Json::nums(&round3(ob.size())))];
+            if !o.group().is_empty() {
+                v.push(("group", Json::str_of(o.group())));
+            }
+            Json::obj_from(v)
         })
         .collect();
     let mut s = vec![
@@ -454,9 +542,11 @@ pub fn tools() -> Json {
         tool("command", "Run any spi3derr slash command, as the person would type it after Enter: /l name (a scene of the model library or a file), /merge, /new, /fit, /view front|top|iso, /mat, /fov, /outline, /drive-car, /fog 2k, /bg dusk, /w file, /help word; /import chair (a list of free models: better through search_assets + import_asset) · /area 47.6475 19.002 3km or /area Pomáz 2km res 4 makes a real place into a model (terrain, roads, buildings from OpenStreetMap and Copernicus DEM; res 1 … 6 the terrain's detail, the higher the finer, 2 the default; where nothing is mapped, the terrain alone; it takes a while: call state until busy is false). Answers with what the program said.", r#"{"text":{"type":"string","description":"e.g. /l bridge"}}"#, &["text"]),
         tool("add_box", "Add a box (metres). foot: the middle of its bottom (default [0,0,0], standing on the ground); or center.", &format!(r##"{{"name":{{"type":"string"}},"size":{v3},"foot":{v3},"center":{v3},"color":{{"type":"string","description":"#rrggbb"}},"mat":{{"type":"string","description":"a palette material (state lists them)"}}}}"##), &["size"]),
         tool("add_mesh", "Add an object from points and faces (each face a convex polygon, counter-clockwise seen from outside).", r##"{"name":{"type":"string"},"positions":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"faces":{"type":"array","description":"[[i,j,k…]…] or [{\"v\":[…],\"color\":\"#rrggbb\"}…]"},"color":{"type":"string"},"mat":{"type":"string"}}"##, &["positions", "faces"]),
-        tool("transform", "Change an object: scale (a number or [x,y,z], from its foot), rotate_y (degrees round its centre), move ([dx,dy,dz]), foot_to (put its foot there). In that order.", &format!(r#"{{"name":{{"type":"string"}},"scale":{{}},"rotate_y":{{"type":"number"}},"move":{v3},"foot_to":{v3}}}"#), &["name"]),
-        tool("recolor", "Give an object's faces a colour or a palette material.", r#"{"name":{"type":"string"},"color":{"type":"string"},"mat":{"type":"string"}}"#, &["name"]),
-        tool("remove", "Take an object out of the scene (u in the terminal undoes it).", r#"{"name":{"type":"string"}}"#, &["name"]),
+        tool("group", "Make a group of objects (and groups: they nest): from then on the group's name works wherever an object's does (transform, recolor, remove, camera look_at_object) and the person handles it as one model. state shows each object's group as a path (room/table).", r#"{"name":{"type":"string"},"members":{"type":"array","items":{"type":"string"}}}"#, &["name", "members"]),
+        tool("ungroup", "Take a group apart by one level: its objects and the groups in it stand on their own again.", r#"{"name":{"type":"string"}}"#, &["name"]),
+        tool("transform", "Change an object or a whole group (by the group's name): scale (a number or [x,y,z], from its foot), rotate_y (degrees round its centre), move ([dx,dy,dz]), foot_to (put its foot there). In that order.", &format!(r#"{{"name":{{"type":"string"}},"scale":{{}},"rotate_y":{{"type":"number"}},"move":{v3},"foot_to":{v3}}}"#), &["name"]),
+        tool("recolor", "Give the faces of an object (or of a whole group) a colour or a palette material.", r#"{"name":{"type":"string"},"color":{"type":"string"},"mat":{"type":"string"}}"#, &["name"]),
+        tool("remove", "Take an object (or a whole group) out of the scene (u in the terminal undoes it).", r#"{"name":{"type":"string"}}"#, &["name"]),
         tool("camera", "Place the view: fit (the whole scene), eye [x,y,z], yaw / pitch (degrees; yaw 0 looks along -z, positive turns right), fov, look_at [x,y,z] or look_at_object.", &format!(r#"{{"fit":{{"type":"boolean"}},"eye":{v3},"yaw":{{"type":"number"}},"pitch":{{"type":"number"}},"fov":{{"type":"number"}},"look_at":{v3},"look_at_object":{{"type":"string"}}}}"#), &[]),
         tool("air", "The air: background (#rrggbb, sky, dusk, night, paper, theme; black while the light is off), fog (metres, \"2k\", 0 or \"off\"), light, glow.", r#"{"background":{"type":"string"},"fog":{},"light":{"type":"boolean"},"glow":{"type":"boolean"}}"#, &[]),
         tool("render", "What the camera sees, as a PNG picture (the terminal's renderer, finer).", r#"{"width":{"type":"number"},"height":{"type":"number"}}"#, &[]),
@@ -740,6 +830,39 @@ mod tests {
         let r = call_json(&mut a, "import_asset", r#"{"source":"omnimod","id":"no/such"}"#);
         assert_eq!(r.get("isError").bool(), Some(true));
         assert!(tools().arr().iter().any(|t| t.get("name").str() == Some("import_asset")));
+    }
+
+    #[test]
+    fn a_group_is_one_object_over_mcp() {
+        let mut a = App::new(crate::scene::Scene::empty("t"), crate::store::Store::open(None));
+        call_json(&mut a, "add_box", r##"{"name":"top","size":[2,0.2,1],"center":[0,1,0],"color":"#8a5a36"}"##);
+        call_json(&mut a, "add_box", r##"{"name":"leg","size":[0.2,0.9,0.2],"foot":[0,0,0],"color":"#8a5a36"}"##);
+        call_json(&mut a, "add_box", r##"{"name":"lamp","size":[0.3,0.6,0.3],"foot":[3,0,0],"color":"#ffee88"}"##);
+        let r = call_json(&mut a, "group", r#"{"name":"table","members":["top","leg"]}"#);
+        assert_eq!(r.get("isError"), &Json::Bool(false), "{}", json::stringify(&r, false));
+        assert_eq!(a.scene.objects[0].group(), "table");
+        // the group's name moves, turns and sizes all of it as one (from the foot of the whole group)
+        call_json(&mut a, "transform", r#"{"name":"table","scale":2,"move":[5,0,0]}"#);
+        let (top, leg) = (a.scene.objects[0].mesh.bounds(), a.scene.objects[1].mesh.bounds());
+        assert!((top.center[0] - 5.0).abs() < 1e-9 && (top.center[1] - 2.0).abs() < 1e-9 && (leg.size()[1] - 1.8).abs() < 1e-9, "{:?} {:?}", top.center, leg.size());
+        assert!((a.scene.objects[2].mesh.bounds().center[0] - 3.0).abs() < 1e-9);
+        call_json(&mut a, "recolor", r##"{"name":"table","color":"#112233"}"##);
+        assert_eq!(a.scene.objects[1].mesh.faces[0].color.as_deref(), Some("#112233"));
+        // groups nest; state shows the path; a taken name is refused
+        let r = call_json(&mut a, "group", r#"{"name":"room","members":["table","lamp"]}"#);
+        assert_eq!(r.get("isError"), &Json::Bool(false));
+        assert_eq!((a.scene.objects[0].group(), a.scene.objects[2].group()), ("room/table", "room"));
+        let st = call_json(&mut a, "state", "{}");
+        assert!(st.get("content").at(0).get("text").str().unwrap().contains(r#""group":"room/table""#));
+        assert_eq!(call_json(&mut a, "group", r#"{"name":"room","members":["lamp"]}"#).get("isError"), &Json::Bool(true));
+        // a group made of a group inside another stays inside it
+        call_json(&mut a, "group", r#"{"name":"set","members":["table"]}"#);
+        assert_eq!(a.scene.objects[0].group(), "room/set/table");
+        call_json(&mut a, "ungroup", r#"{"name":"set"}"#);
+        assert_eq!(a.scene.objects[0].group(), "room/table");
+        // remove takes the whole group
+        call_json(&mut a, "remove", r#"{"name":"table"}"#);
+        assert_eq!(a.scene.objects.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["lamp"]);
     }
 
     #[test]

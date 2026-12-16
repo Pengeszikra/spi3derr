@@ -31,7 +31,8 @@ pub struct Drag {
     pub handle: Handle,
     pub m0: (f64, f64),
     pub moved: bool,
-    pub orig: Mesh,
+    /// the model as it was: every object of it (aligned with Gg.objs)
+    pub origs: Vec<Mesh>,
     pub f0: V3,
     pub n0: V3,
     pub u0: V3,
@@ -39,7 +40,9 @@ pub struct Drag {
 
 #[derive(Clone, Debug)]
 pub struct Gg {
+    /// the model: the object the gizmo was put on, and every object handled with it (its whole group; itself alone otherwise)
     pub obj: usize,
+    pub objs: Vec<usize>,
     /// the foot, the up there, an axis on the surface (turns with the model)
     pub f: V3,
     pub n: V3,
@@ -167,9 +170,9 @@ impl App {
     /// The gizmo's size: from the model's footprint and height, never smaller than a few percent of the picture.
     pub fn gg_shape(&self, cam: &Camera, img_w: usize) -> Option<Shape> {
         let g = self.gg.as_ref()?;
-        let m = &self.scene.objects.get(g.obj)?.mesh;
+        self.scene.objects.get(g.obj)?;
         let (mut h, mut wide) = (0.0f64, 0.0f64);
-        for p in &m.positions {
+        for p in g.objs.iter().filter_map(|&i| self.scene.objects.get(i)).flat_map(|o| o.mesh.positions.iter()) {
             let d = sub(*p, g.f);
             let up = dot(d, g.n);
             h = h.max(up);
@@ -287,38 +290,35 @@ impl App {
 
     /// G G: the gizmo on the object under the cross (again: off).
     pub fn gg_on(&mut self, obj: usize) {
-        if self.locked_note(&[obj]) {
+        // (a group is one model: the gizmo takes all of it)
+        let objs = self.unit_of(obj);
+        if self.locked_note(&objs) {
             return;
         }
-        let Some(o) = self.scene.objects.get(obj) else { return };
-        if o.mesh.positions.is_empty() {
-            return;
-        }
-        let b = o.mesh.bounds();
+        let Some(b) = self.bounds_of(&objs) else { return };
         // what it stands on: the nearest surface of another object straight below its middle, or below along -Y
-        let others: Vec<usize> = vec![obj];
         let mut n = [0.0, 1.0, 0.0];
         // the up of a planet: away from the middle of the biggest object it sits on
-        if let Some((_, _, hn, _)) = ray_scene(&self.scene.objects, b.center, [0.0, -1.0, 0.0], &others, b.radius * 4.0 + 1.0) {
+        if let Some((_, _, hn, _)) = ray_scene(&self.scene.objects, b.center, [0.0, -1.0, 0.0], &objs, b.radius * 4.0 + 1.0) {
             if hn[1] > 0.2 {
                 n = hn;
             }
-        } else if let Some(big) = self.scene.objects.iter().enumerate().filter(|(i, x)| *i != obj && !x.mesh.positions.is_empty()).max_by(|a, b| a.1.mesh.bounds().radius.partial_cmp(&b.1.mesh.bounds().radius).unwrap()) {
+        } else if let Some(big) = self.scene.objects.iter().enumerate().filter(|(i, x)| !objs.contains(i) && !x.mesh.positions.is_empty()).max_by(|a, b| a.1.mesh.bounds().radius.partial_cmp(&b.1.mesh.bounds().radius).unwrap()) {
             let bb = big.1.mesh.bounds();
             if bb.radius > b.radius * 3.0 {
                 let away = norm(sub(b.center, bb.center));
-                if let Some((_, _, hn, _)) = ray_scene(&self.scene.objects, b.center, mul(away, -1.0), &others, bb.radius * 2.0) {
+                if let Some((_, _, hn, _)) = ray_scene(&self.scene.objects, b.center, mul(away, -1.0), &objs, bb.radius * 2.0) {
                     n = if dot(hn, away) > 0.2 { hn } else { away };
                 }
             }
         }
         // the foot: the model's lowest point along that up, under its middle
-        let low = o.mesh.positions.iter().map(|p| dot(sub(*p, b.center), n)).fold(f64::INFINITY, f64::min);
+        let low = objs.iter().flat_map(|&i| self.scene.objects[i].mesh.positions.iter()).map(|p| dot(sub(*p, b.center), n)).fold(f64::INFINITY, f64::min);
         let f = add(b.center, mul(n, low));
         let (r, _, _) = self.cam.basis();
         let u = perp(n, r);
-        self.gg = Some(Gg { obj, f, n, u, drag: None });
-        let name = o.name.clone();
+        self.gg = Some(Gg { obj, objs, f, n, u, drag: None });
+        let name = self.unit_name(obj);
         self.note(format!("gizmo on {name} · ring: turn · arrows: move on the surface · dot: slide · ▲ ▼ size · top arrows lean · Alt+drag a copy · Ctrl+D a copy beside it · Esc off"));
     }
 
@@ -343,58 +343,70 @@ impl App {
         true
     }
 
-    /// A copy of the gizmo's model, same place; the gizmo goes onto it.
+    /// A copy of the gizmo's model (the whole group), same place; the gizmo goes onto it.
     fn gg_copy(&mut self) -> Option<usize> {
-        let g = self.gg.as_ref()?;
-        let mut o = self.scene.objects.get(g.obj)?.clone();
-        o.name = self.scene.fresh_name(&o.name);
-        o.ghost = false;
-        self.scene.objects.push(o);
-        let i = self.scene.objects.len() - 1;
+        let objs = self.gg.as_ref()?.objs.clone();
+        let fresh = self.copy_objs(&objs);
+        let first = *fresh.first()?;
         if let Some(g) = self.gg.as_mut() {
-            g.obj = i;
+            g.obj = first;
+            g.objs = fresh;
         }
-        Some(i)
+        Some(first)
+    }
+
+    /// The gizmo's model as it stands now.
+    fn gg_meshes(&self) -> Vec<Mesh> {
+        self.gg.as_ref().map(|g| g.objs.iter().map(|&i| self.scene.objects[i].mesh.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Every point of the model (as it was in `origs`) taken through `f`.
+    fn gg_set(&mut self, origs: &[Mesh], f: impl Fn(V3) -> V3) {
+        let Some(objs) = self.gg.as_ref().map(|g| g.objs.clone()) else { return };
+        for (k, &i) in objs.iter().enumerate() {
+            let (Some(o), Some(m0)) = (self.scene.objects.get_mut(i), origs.get(k)) else { continue };
+            let mut m = m0.clone();
+            for p in &mut m.positions {
+                *p = f(*p);
+            }
+            o.mesh = m;
+        }
     }
 
     /// Ctrl+D with the gizmo: a copy beside the model on the surface (along its own axis), the gizmo on the copy.
     pub fn gg_copy_beside(&mut self) {
         let Some(g) = self.gg.clone() else { return };
-        let wide = {
-            let m = &self.scene.objects[g.obj].mesh;
-            m.positions.iter().map(|p| {
-                let d = sub(*p, g.f);
-                len(sub(d, mul(g.n, dot(d, g.n))))
-            }).fold(0.0, f64::max)
-        };
+        let wide = g.objs.iter().flat_map(|&i| self.scene.objects[i].mesh.positions.iter()).map(|p| {
+            let d = sub(*p, g.f);
+            len(sub(d, mul(g.n, dot(d, g.n))))
+        }).fold(0.0, f64::max);
         self.push_undo();
         let Some(i) = self.gg_copy() else { return };
-        let orig = self.scene.objects[i].mesh.clone();
+        let origs = self.gg_meshes();
         let target = add(g.f, mul(g.u, (wide * 2.4).max(self.unit * 0.1)));
-        self.gg_place(&orig, g.f, g.n, target, i);
-        let name = self.scene.objects[i].name.clone();
+        self.gg_place(&origs, g.f, g.n, target);
+        let name = self.unit_name(i);
         self.note(format!("copy: {name} · the gizmo is on it"));
     }
 
     /// The model (as `orig`, standing at f0 with up n0) put down at `at`: dropped onto the surface under it (or left in the
     /// air there), turned so its up is the surface's.
-    fn gg_place(&mut self, orig: &Mesh, f0: V3, n0: V3, at: V3, obj: usize) {
-        let probe = self.gg_probe(orig, n0);
-        let hit = ray_scene(&self.scene.objects, add(at, mul(n0, probe)), mul(n0, -1.0), &[obj], probe * 2.0);
+    fn gg_place(&mut self, origs: &[Mesh], f0: V3, n0: V3, at: V3) {
+        let probe = self.gg_probe(origs, n0);
+        let skip = self.gg.as_ref().map(|g| g.objs.clone()).unwrap_or_default();
+        let hit = ray_scene(&self.scene.objects, add(at, mul(n0, probe)), mul(n0, -1.0), &skip, probe * 2.0);
         let (f, n) = match hit {
             Some((_, p, hn, _)) if dot(hn, n0) > 0.0 => (p, hn),
             _ => (at, n0),
         };
-        let mut m = orig.clone();
         let rot = turn_between(n0, n);
-        for p in &mut m.positions {
-            let mut q = sub(*p, f0);
+        self.gg_set(origs, |p| {
+            let mut q = sub(p, f0);
             if let Some((ax, ang)) = rot {
                 q = turn(q, ax, ang);
             }
-            *p = add(f, q);
-        }
-        self.scene.objects[obj].mesh = m;
+            add(f, q)
+        });
         if let Some(g) = self.gg.as_mut() {
             let u = match rot {
                 Some((ax, ang)) => turn(g.drag.as_ref().map(|d| d.u0).unwrap_or(g.u), ax, ang),
@@ -407,9 +419,10 @@ impl App {
     }
 
     /// How far above the surface to look down from: the model's height and a bit.
-    fn gg_probe(&self, m: &Mesh, n: V3) -> f64 {
-        let b = m.bounds();
-        let h = m.positions.iter().map(|p| dot(sub(*p, b.center), n)).fold(0.0, f64::max) * 2.0;
+    fn gg_probe(&self, origs: &[Mesh], n: V3) -> f64 {
+        let pts = || origs.iter().flat_map(|m| m.positions.iter());
+        let b = crate::mesh::Bounds::of_points(pts());
+        let h = pts().map(|p| dot(sub(*p, b.center), n)).fold(0.0, f64::max) * 2.0;
         (h + b.radius).max(self.unit * 0.05).max(1e-3)
     }
 
@@ -435,9 +448,9 @@ impl App {
                 self.gg_copy();
                 self.hud.alt = false;
             }
+            let origs = self.gg_meshes();
             let g = self.gg.as_mut().unwrap();
-            let orig = self.scene.objects[g.obj].mesh.clone();
-            g.drag = Some(Drag { handle: h, m0: p, moved: false, orig, f0: g.f, n0: g.n, u0: g.u });
+            g.drag = Some(Drag { handle: h, m0: p, moved: false, origs, f0: g.f, n0: g.n, u0: g.u });
             self.dirty = true;
             return true;
         }
@@ -479,16 +492,11 @@ impl App {
     }
 
     fn gg_size(&mut self, d: &Drag, k: f64) {
-        let Some(g) = self.gg.as_ref() else { return };
-        let mut m = d.orig.clone();
-        for p in &mut m.positions {
-            *p = add(d.f0, mul(sub(*p, d.f0), k));
-        }
-        self.scene.objects[g.obj].mesh = m;
+        let f0 = d.f0;
+        self.gg_set(&d.origs, |p| add(f0, mul(sub(p, f0), k)));
     }
 
     fn gg_lean(&mut self, d: &Drag, k: usize, ang: f64) {
-        let Some(g) = self.gg.as_ref() else { return };
         let a = match k % 4 {
             0 => d.u0,
             1 => cross(d.n0, d.u0),
@@ -496,11 +504,8 @@ impl App {
             _ => mul(cross(d.n0, d.u0), -1.0),
         };
         let axis = norm(cross(d.n0, a));
-        let mut m = d.orig.clone();
-        for p in &mut m.positions {
-            *p = add(d.f0, turn(sub(*p, d.f0), axis, ang));
-        }
-        self.scene.objects[g.obj].mesh = m;
+        let f0 = d.f0;
+        self.gg_set(&d.origs, |p| add(f0, turn(sub(p, f0), axis, ang)));
     }
 
     /// A drag of the held handle to the picture point `p`.
@@ -529,13 +534,12 @@ impl App {
                     _ => mul(cross(d.n0, d.u0), -1.0),
                 };
                 let at = add(d.f0, mul(a, along(a)));
-                self.gg_place(&d.orig, d.f0, d.n0, at, g.obj);
+                self.gg_place(&d.origs, d.f0, d.n0, at);
             }
             Handle::Dot => {
                 let ray = cam.ray(p.0, p.1);
-                if let Some((_, hp, hn, _)) = ray_scene(&self.scene.objects, cam.eye, ray, &[g.obj], f64::INFINITY) {
-                    let _ = hn;
-                    self.gg_place(&d.orig, d.f0, d.n0, hp, g.obj);
+                if let Some((_, hp, _, _)) = ray_scene(&self.scene.objects, cam.eye, ray, &g.objs, f64::INFINITY) {
+                    self.gg_place(&d.origs, d.f0, d.n0, hp);
                 }
             }
             Handle::Ring => {
@@ -550,17 +554,17 @@ impl App {
                 }
                 let facing = if dot(d.n0, sub(cam.eye, d.f0)) >= 0.0 { 1.0 } else { -1.0 };
                 let ang = ((-da * facing) / (15.0 * DEG)).round() * 15.0 * DEG;
-                let mut m = d.orig.clone();
-                for q in &mut m.positions {
-                    *q = add(d.f0, turn(sub(*q, d.f0), d.n0, ang));
-                }
-                self.scene.objects[g.obj].mesh = m;
+                let (f0, n0) = (d.f0, d.n0);
+                self.gg_set(&d.origs, |q| add(f0, turn(sub(q, f0), n0, ang)));
                 if let Some(gm) = self.gg.as_mut() {
                     gm.u = turn(d.u0, d.n0, ang);
                 }
             }
             Handle::Grow | Handle::Shrink => {
-                let k = (-(p.1 - d.m0.1) / (img_w as f64 * 0.25)).exp();
+                // along the model's up as the picture shows it: away from where it stands it grows, towards it it shrinks
+                // (so it is the same with the model seen upside down)
+                let (sx, sy) = self.gg_size_px(&cam, img_w).map(|x| x.2).unwrap_or((0.0, -1.0));
+                let k = (((p.0 - d.m0.0) * sx + (p.1 - d.m0.1) * sy) / (img_w as f64 * 0.25)).exp();
                 self.gg_size(&d, k);
             }
             Handle::Lean(k) => {

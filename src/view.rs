@@ -15,6 +15,9 @@ const TEXT: [u8; 3] = [220, 222, 214];
 const DIM: [u8; 3] = [130, 134, 140];
 const TEAL: [u8; 3] = [47, 191, 201];
 const BLUE: [u8; 3] = [77, 171, 247];
+/// the selection's one box (Spider Paint's #b266ff) and the entered group's frame
+const PURPLE: [u8; 3] = [178, 102, 255];
+const SCOPE: [u8; 3] = [255, 212, 59];
 const ORANGE: [u8; 3] = [255, 160, 60];
 const PANEL: [u8; 3] = [22, 24, 28];
 
@@ -495,20 +498,21 @@ impl App {
         let mut fr = self.over_take(k);
         let cam = fr.cam;
         let img = &mut fr.img;
-        // the selection (teal) and the target (blue ticks)
-        for &i in &self.sel {
-            if let Some(o) = self.scene.objects.get(i) {
-                if let Some((a, b, c, d)) = screen_box(&cam, &o.mesh.bounds()) {
-                    ticks(img, a - kf, b - kf, c + kf, d + kf, TEAL, kf);
-                }
+        // the entered group (yellow ticks round all of it), the selection (ONE purple box of ticks round all that is
+        // selected: a box an object hid the model itself) and the target (blue ticks round its whole group)
+        if !self.scope.is_empty() && self.edit.is_none() {
+            let inside: Vec<usize> = (0..self.scene.objects.len()).filter(|&i| self.in_scope(i)).collect();
+            if let Some((a, b, c, d)) = self.bounds_of(&inside).and_then(|bb| screen_box(&cam, &bb)) {
+                ticks(img, a - 5.0 * kf, b - 5.0 * kf, c + 5.0 * kf, d + 5.0 * kf, SCOPE, kf);
             }
+        }
+        if let Some((a, b, c, d)) = self.bounds_of(&self.sel).and_then(|bb| screen_box(&cam, &bb)) {
+            ticks(img, a - kf, b - kf, c + kf, d + kf, PURPLE, kf);
         }
         match self.target {
             Some(Tgt::Obj(i)) if self.edit.is_none() => {
-                if let Some(o) = self.scene.objects.get(i) {
-                    if let Some((a, b, c, d)) = screen_box(&cam, &o.mesh.bounds()) {
-                        ticks(img, a - 3.0 * kf, b - 3.0 * kf, c + 3.0 * kf, d + 3.0 * kf, BLUE, kf);
-                    }
+                if let Some((a, b, c, d)) = self.unit_bounds(i).and_then(|bb| screen_box(&cam, &bb)) {
+                    ticks(img, a - 3.0 * kf, b - 3.0 * kf, c + 3.0 * kf, d + 3.0 * kf, BLUE, kf);
                 }
             }
             Some(t @ Tgt::Sky(_)) => {
@@ -780,8 +784,11 @@ impl App {
             } else {
                 s += " · T target · Tab next · wasdrf fly · Space stop";
             }
+            if !self.scope.is_empty() {
+                s += &format!(" · in {} (Esc out)", self.scope.join("/"));
+            }
             if !self.sel.is_empty() {
-                s += &format!(" · {} selected (G R S , .)", self.sel.len());
+                s += &format!(" · {} selected (G R S , .)", self.selected_units());
             }
             if let Some(b) = self.brush.as_ref().and_then(|id| self.store.get(id)) {
                 s += &format!(" · M: {}", b.name);

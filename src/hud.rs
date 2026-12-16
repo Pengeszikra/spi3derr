@@ -395,7 +395,7 @@ impl App {
             match k.label {
                 // gg: the gizmo on the model under the cross (again: off)
                 "gg" => match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()) {
-                    Some(i) if self.gg.as_ref().is_some_and(|g| g.obj == i) => self.gg_off(),
+                    Some(i) if self.gg.as_ref().is_some_and(|g| g.objs.contains(&i)) => self.gg_off(),
                     Some(i) => self.gg_on(i),
                     None => self.note("gg: put the cross on a model"),
                 },

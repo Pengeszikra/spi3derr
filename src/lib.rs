@@ -9,6 +9,8 @@ pub mod edit;
 #[allow(dead_code)]
 pub mod galaxy;
 pub mod gizmo;
+pub mod grouping;
+pub mod groups;
 pub mod help;
 pub mod hud;
 pub mod vv;
