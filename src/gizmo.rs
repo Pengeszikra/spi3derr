@@ -656,6 +656,7 @@ impl App {
 
     /// The gizmo's text on the cells (the picture starts at x0): one line of help at the top in the middle (not in zen, not
     /// on a narrow picture such as a phone's), and under it the free gizmo's keys for the pointer.
+    /// (the third row: the status line and the HUD's own top row, its modes and [zen] [enter], are above it)
     pub fn gg_text(&self, g: &mut crate::term::Grid, x0: usize) {
         let Some(gg) = self.gg.as_ref() else { return };
         if self.zen || self.help_on || self.picker.is_some() {
@@ -675,7 +676,7 @@ impl App {
             let help = self.gg_help();
             let n = help.chars().count();
             let s: String = if n > pw.saturating_sub(2) { help.chars().take(pw.saturating_sub(2)).collect() } else { help };
-            label(g, x0 + (pw.saturating_sub(s.chars().count())) / 2, 1, &s, ink);
+            label(g, x0 + (pw.saturating_sub(s.chars().count())) / 2, 2, &s, ink);
         }
         if gg.free {
             for (s, x, y, on, _) in self.gg_tags(pw) {
@@ -709,7 +710,7 @@ impl App {
         let mut x = pw.saturating_sub(total) / 2;
         let mut out = vec![];
         for (s, on, id) in items {
-            out.push((s.to_string(), x, 2, on, id));
+            out.push((s.to_string(), x, 3, on, id));
             x += s.chars().count() + 1;
         }
         out

@@ -4743,7 +4743,7 @@ mod tests {
         assert_eq!(a.scene.objects.len(), 6);
         assert_eq!(a.gg.as_ref().unwrap().objs, vec![4, 5]);
         // the help is one line at the top in the middle; zen hides it, the gizmo stays
-        let row = |a: &mut App| lines_plain(a, 1);
+        let row = |a: &mut App| lines_plain(a, 2);
         assert!(row(&mut a).contains("free gizmo, move"), "{:?}", row(&mut a));
         a.zen = true;
         assert!(!row(&mut a).contains("free gizmo"));
