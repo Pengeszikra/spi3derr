@@ -102,10 +102,10 @@ What is selected (B) becomes one **group** (Ctrl+G), handled as one object from 
 under the cross apart by one level; `/enter` (Q on a group) goes into it, `/leave` (Esc) comes back out; `/groups` lists
 the tree. See [Building](building.md)
 
-### `/gg [free | stand | local | global | move | size | x | y | z | copy | off]`
+### `/gg [free | stand | local | global | move | size | x | y | z | copy | off | name]`
 
 The gizmo (G G) by command: which one (the free one or the one standing on the surface, `\`), and with the free one on
-its axes, tool, kept axis and a copy beside it
+its axes, tool, kept axis and a copy beside it; `/gg name` puts it on that object or group
 
 ### `/lock`, `/unlock`
 

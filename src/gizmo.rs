@@ -436,7 +436,7 @@ impl App {
         self.dirty = true;
     }
 
-    /// /gg [free | stand | local | global | move | size | x | y | z | copy | off]
+    /// /gg [free | stand | local | global | move | size | x | y | z | copy | off | an object's or a group's name]
     pub fn gg_command(&mut self, arg: &str) {
         match arg.trim() {
             "free" | "stand" => {
@@ -457,6 +457,11 @@ impl App {
             },
             "off" => self.gg_off(),
             "copy" | "+" => self.gg_copy_beside(),
+            // /gg name: the gizmo on that object or group
+            name if self.scene.objects.iter().any(|o| o.name == name) || !self.group_members(name).is_empty() => {
+                let i = self.scene.objects.iter().position(|o| o.name == name).unwrap_or_else(|| self.group_members(name)[0]);
+                self.gg_on(i);
+            }
             a if self.gg.as_ref().is_some_and(|g| g.free) => match a {
                 "local" => self.gg_frame(true),
                 "global" | "world" => self.gg_frame(false),
