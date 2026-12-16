@@ -67,13 +67,24 @@ A box in metres, standing on `foot` (default the origin) or around `center`; `co
 
 An object from `positions` and `faces` (convex, counter-clockwise seen from outside)
 
+### `group`, `ungroup`
+
+`group`: `name` and `members` (objects or groups: they nest) become one group; its name then works wherever an object's
+does, and you handle it as one model. `ungroup` takes it apart by one level. `state` shows each object's `group` as a
+path (`room/table`)
+
+### `instance`
+
+Copies of an object or of a whole group (`source`): `copies: [{ at, scale, rotate_y, color }]`, each with its foot at
+`at`. A repeated thing is modeled once and placed with this
+
 ### `transform`
 
-`scale` (from the foot), `rotate_y` (degrees), `move`, `foot_to`
+`scale` (from the foot), `rotate_y` (degrees), `move`, `foot_to`; an object or a whole group, by name
 
 ### `recolor`, `remove`
 
-Colour or material; take it out (**U** undoes it, as anything the AI did)
+Colour or material; take it out (**U** undoes it, as anything the AI did); an object or a whole group
 
 ### `camera`
 

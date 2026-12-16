@@ -270,6 +270,65 @@ fn call(a: &mut App, name: &str, args: &Json) -> Result<Vec<Json>, String> {
             a.heal_scope();
             Ok(vec![text(&format!("{name} removed"))])
         }
+        "instance" => {
+            let src = s("source").ok_or("source: the object or group to copy")?;
+            let objs = find_all(a, src)?;
+            // (a group is copied as a group: every copy a new group beside it, under a fresh name)
+            let unit = if find(a, src).is_ok() { None } else { crate::groups::path_of(a.scene.objects.iter().map(|o| o.group()), src).map(|p| p.join("/")) };
+            let copies = args.get("copies").arr();
+            if copies.is_empty() {
+                return Err("copies: [{ at: [x, y, z], scale, rotate_y, color }…] (at: where its foot goes)".into());
+            }
+            if copies.len() > 2000 {
+                return Err("at most 2000 copies a call".into());
+            }
+            let mut colors = vec![];
+            for c in copies {
+                colors.push(color_arg(c.get("color"))?);
+            }
+            a.push_undo();
+            let units = vec![unit; objs.len()];
+            let mut made: Vec<String> = vec![];
+            for (c, color) in copies.iter().zip(colors) {
+                let fresh = a.copy_objs_of(&objs, &units);
+                let all = |a: &App| a.bounds_of(&fresh).unwrap_or_else(crate::mesh::Bounds::empty);
+                let foot = all(a).foot();
+                if let Some(k) = c.get("scale").num().map(|k| [k; 3]).or_else(|| v3(c.get("scale"))) {
+                    for &i in &fresh {
+                        for p in &mut a.scene.objects[i].mesh.positions {
+                            *p = [foot[0] + (p[0] - foot[0]) * k[0], foot[1] + (p[1] - foot[1]) * k[1], foot[2] + (p[2] - foot[2]) * k[2]];
+                        }
+                    }
+                }
+                if let Some(d) = c.get("rotate_y").num() {
+                    let (sn, cs) = (-d * DEG).sin_cos();
+                    let m = all(a).center;
+                    for &i in &fresh {
+                        for p in &mut a.scene.objects[i].mesh.positions {
+                            let (x, z) = (p[0] - m[0], p[2] - m[2]);
+                            *p = [m[0] + x * cs + z * sn, p[1], m[2] - x * sn + z * cs];
+                        }
+                    }
+                }
+                if let Some(t) = v3(c.get("at")) {
+                    let d = sub(t, all(a).foot());
+                    for &i in &fresh {
+                        a.scene.objects[i].mesh.translate(d);
+                    }
+                }
+                if color.is_some() {
+                    for &i in &fresh {
+                        paint(&mut a.scene.objects[i].mesh, None, color.as_deref());
+                    }
+                }
+                if let Some(&i) = fresh.first() {
+                    let g = crate::groups::path(a.scene.objects[i].group());
+                    made.push(if units[0].is_some() { g.last().cloned().unwrap_or_default() } else { a.scene.objects[i].name.clone() });
+                }
+            }
+            a.dirty = true;
+            Ok(vec![text(&format!("{} of {src}: {}", made.len(), made.iter().take(40).cloned().collect::<Vec<_>>().join(", ")))])
+        }
         "group" => {
             let name = s("name").ok_or("name: the new group's name")?;
             if !crate::groups::valid_name(name) {
@@ -524,7 +583,7 @@ pub fn picture(a: &App, w: usize, h: usize) -> Vec<u8> {
 
 // ---- the stdio server
 
-const INSTRUCTIONS: &str = "spi3derr: a 3D scene in the person's terminal (1 unit = 1 metre, y is up, the ground is y = 0; faces are listed counter-clockwise seen from outside, flat colours or palette materials, no textures). When spi3derr is running in a terminal the tools change what the person sees at once; otherwise they work on a scene in memory: save it, and the person opens it with /l file. Start with state; build with add_box / add_mesh, shape with transform, recolor, remove; look with render (a PNG) and camera; set the air with air (background, fog, light); free models (furniture, trees, buildings, vehicles, molecules) with search_assets then import_asset; anything else the program does is a slash command through command (/l bridge, /fit, /view top, /drive-car, /fog 2k, /bg dusk, /w file, /help word).";
+const INSTRUCTIONS: &str = "spi3derr: a 3D scene in the person's terminal (1 unit = 1 metre, y is up, the ground is y = 0; faces are listed counter-clockwise seen from outside, flat colours or palette materials, no textures). When spi3derr is running in a terminal the tools change what the person sees at once; otherwise they work on a scene in memory: save it, and the person opens it with /l file. Start with state; build with add_box / add_mesh, make one object of the parts of a thing with group (its name then works wherever an object's does), place every repeat of a thing with instance (never model it again), shape with transform, recolor, remove; look with render (a PNG) and camera; set the air with air (background, fog, light); free models (furniture, trees, buildings, vehicles, molecules) with search_assets then import_asset; anything else the program does is a slash command through command (/l bridge, /fit, /view top, /drive-car, /fog 2k, /bg dusk, /w file, /help word).";
 
 fn tool(name: &str, desc: &str, props: &str, required: &[&str]) -> Json {
     let props = json::parse(props).unwrap_or(Json::Obj(vec![]));
@@ -543,6 +602,7 @@ pub fn tools() -> Json {
         tool("add_box", "Add a box (metres). foot: the middle of its bottom (default [0,0,0], standing on the ground); or center.", &format!(r##"{{"name":{{"type":"string"}},"size":{v3},"foot":{v3},"center":{v3},"color":{{"type":"string","description":"#rrggbb"}},"mat":{{"type":"string","description":"a palette material (state lists them)"}}}}"##), &["size"]),
         tool("add_mesh", "Add an object from points and faces (each face a convex polygon, counter-clockwise seen from outside).", r##"{"name":{"type":"string"},"positions":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"faces":{"type":"array","description":"[[i,j,k…]…] or [{\"v\":[…],\"color\":\"#rrggbb\"}…]"},"color":{"type":"string"},"mat":{"type":"string"}}"##, &["positions", "faces"]),
         tool("group", "Make a group of objects (and groups: they nest): from then on the group's name works wherever an object's does (transform, recolor, remove, camera look_at_object) and the person handles it as one model. state shows each object's group as a path (room/table).", r#"{"name":{"type":"string"},"members":{"type":"array","items":{"type":"string"}}}"#, &["name", "members"]),
+        tool("instance", "Place copies of an object or of a whole group (the prototype stays): each copy with its foot at `at`, optionally sized (scale: a number or [x,y,z], from its foot), turned (rotate_y, degrees) and recoloured (color). Model a repeated thing ONCE and place every further one with this, never build the same geometry again. A group's copy is a new group under a fresh name.", &format!(r#"{{"source":{{"type":"string"}},"copies":{{"type":"array","items":{{"type":"object","properties":{{"at":{v3},"scale":{{}},"rotate_y":{{"type":"number"}},"color":{{"type":"string"}}}}}}}}}}"#), &["source", "copies"]),
         tool("ungroup", "Take a group apart by one level: its objects and the groups in it stand on their own again.", r#"{"name":{"type":"string"}}"#, &["name"]),
         tool("transform", "Change an object or a whole group (by the group's name): scale (a number or [x,y,z], from its foot), rotate_y (degrees round its centre), move ([dx,dy,dz]), foot_to (put its foot there). In that order.", &format!(r#"{{"name":{{"type":"string"}},"scale":{{}},"rotate_y":{{"type":"number"}},"move":{v3},"foot_to":{v3}}}"#), &["name"]),
         tool("recolor", "Give the faces of an object (or of a whole group) a colour or a palette material.", r#"{"name":{"type":"string"},"color":{"type":"string"},"mat":{"type":"string"}}"#, &["name"]),
@@ -860,6 +920,20 @@ mod tests {
         assert_eq!(a.scene.objects[0].group(), "room/set/table");
         call_json(&mut a, "ungroup", r#"{"name":"set"}"#);
         assert_eq!(a.scene.objects[0].group(), "room/table");
+        // instance: copies of the whole group, each a group of its own beside it, sized, turned, put down and recoloured
+        let r = call_json(&mut a, "instance", r##"{"source":"table","copies":[{"at":[10,0,0]},{"at":[20,0,5],"scale":0.5,"rotate_y":90,"color":"#ff0000"}]}"##);
+        assert_eq!(r.get("isError"), &Json::Bool(false), "{}", json::stringify(&r, false));
+        assert_eq!(a.scene.objects.len(), 7);
+        assert_eq!((a.scene.objects[3].group(), a.scene.objects[5].group()), ("room/table-1", "room/table-2"));
+        let (t0, t1, t2) = (a.bounds_of(&a.group_members("table")).unwrap(), a.bounds_of(&a.group_members("table-1")).unwrap(), a.bounds_of(&a.group_members("table-2")).unwrap());
+        assert!(len(sub(t1.foot(), [10.0, 0.0, 0.0])) < 1e-9 && len(sub(t1.size(), t0.size())) < 1e-9);
+        assert!(len(sub(t2.foot(), [20.0, 0.0, 5.0])) < 1e-9 && (t2.size()[2] - t0.size()[0] / 2.0).abs() < 1e-9 && (t2.size()[1] - t0.size()[1] / 2.0).abs() < 1e-9);
+        assert_eq!(a.scene.objects[5].mesh.faces[0].color.as_deref(), Some("#ff0000"));
+        call_json(&mut a, "instance", r#"{"source":"lamp","copies":[{"at":[0,0,9]}]}"#);
+        assert_eq!((a.scene.objects[7].name.as_str(), a.scene.objects[7].group()), ("lamp 2", "room"));
+        call_json(&mut a, "remove", r#"{"name":"lamp 2"}"#);
+        call_json(&mut a, "remove", r#"{"name":"table-1"}"#);
+        call_json(&mut a, "remove", r#"{"name":"table-2"}"#);
         // remove takes the whole group
         call_json(&mut a, "remove", r#"{"name":"table"}"#);
         assert_eq!(a.scene.objects.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["lamp"]);

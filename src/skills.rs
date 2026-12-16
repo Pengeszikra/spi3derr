@@ -39,7 +39,7 @@ pub fn list() -> String {
     s
 }
 
-pub const NOTE: &str = " Model well: before building anything more than a box, call modeling_skill with the fitting skill (low-poly-modeling, hard-surface-modeling, architectural-modeling, organic-modeling, character-modeling, reference-modeling, scene-composition, scientific-modeling, procedural-modeling, face-materials, mesh-topology, scale-and-proportions) and follow its workflow; finish with geometry-validation. In short: decide the real size and a face budget first, block the main masses at true dimensions, shape them (tapered profiles, extrusions, not stacked spheres and boxes), build the whole object (back, sides, underside), colour by face materials, copy repeats, and look from several views before saying it is done.";
+pub const NOTE: &str = " Model well: before building anything more than a box, call modeling_skill with the fitting skill (low-poly-modeling, hard-surface-modeling, architectural-modeling, organic-modeling, character-modeling, reference-modeling, scene-composition, scientific-modeling, procedural-modeling, face-materials, mesh-topology, scale-and-proportions) and follow its workflow; finish with geometry-validation. In short: decide the real size and a face budget first, block the main masses at true dimensions, shape them (tapered profiles, extrusions, not stacked spheres and boxes), build the whole object (back, sides, underside), colour by face materials, group a part that has pieces, model a repeated thing once and place every further one with instance, and look from several views before saying it is done.";
 
 #[cfg(test)]
 mod tests {

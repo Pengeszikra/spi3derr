@@ -96,9 +96,20 @@ arrows too), a level a press as the flight (one: 1.4 m/s, two: a run of 4.2 m/s)
 over steps up to 0.6 m, falling off higher edges; round a planet the view is carried with the feet. Space stops, Esc ends
 it (the eye stays). `. .` is two quick dots (the first one's turn of the object under the cross is taken back)
 
+### `/group [name]`, `/ungroup`, `/enter`, `/leave`, `/groups`
+
+What is selected (B) becomes one **group** (Ctrl+G), handled as one object from then on; `/ungroup` takes the group
+under the cross apart by one level; `/enter` (Q on a group) goes into it, `/leave` (Esc) comes back out; `/groups` lists
+the tree. See [Building](building.md)
+
+### `/gg [free | stand | local | global | move | size | x | y | z | copy | off]`
+
+The gizmo (G G) by command: which one (the free one or the one standing on the surface, `\`), and with the free one on
+its axes, tool, kept axis and a copy beside it
+
 ### `/lock`, `/unlock`
 
-The target (or the model under the cross) is **locked**: it cannot be deleted, moved (G, the gizmo), edited (Q) or cut
+The target (or the model under the cross, its whole group) is **locked**: it cannot be deleted, moved (G, the gizmo), edited (Q) or cut
 (the blade); `/unlock` frees it. Saved with the scene (`"locked": true`, as Spider Paint's planet bases)
 
 ### `/fog 800`, `/fog 2k`, `/fog off`

@@ -45,7 +45,7 @@ keeps models as plain 3Draft files, and shows the library too.
 **An AI builds with you (MCP).** `spi3derr --mcp` is an MCP server for GitHub Copilot, Claude, Codex…: it steers the
 spi3derr open in your terminal, live (or a scene of its own when none is open). VS Code `.vscode/mcp.json`:
 `{"servers": {"spi3derr": {"type": "stdio", "command": "spi3derr", "args": ["--mcp"]}}}`; Claude Code:
-`claude mcp add spi3derr -- spi3derr --mcp`. Tools: `state`, `command` (any slash command), `add_box`, `add_mesh`,
+`claude mcp add spi3derr -- spi3derr --mcp`. Tools: `state`, `command` (any slash command), `add_box`, `add_mesh`, `group`, `ungroup`, `instance`,
 `transform`, `recolor`, `remove`, `camera`, `air`, `render` (a PNG), `save`, `search_assets`, `import_asset`. See `?` → MCP.
 **Modeling skills** built in, so the AI models better: the `modeling_skill` tool, the `skill://` resources and the prompts
 (13 skills: low-poly, hard-surface, architecture, organic, characters, …, geometry validation), [MODELING-SKILLS.md](MODELING-SKILLS.md).
@@ -56,13 +56,20 @@ OmniMod (Kenney + KayKit), 3DAssets.dev and Grab3D in the list, Enter puts one d
 Protein Data Bank. Geometry and colours only (a texture's colours become face colours); each object keeps its source and
 licence. MCP: `search_assets`, `import_asset`.
 
-**VV, the vector sketch.** V V (or `/vv`): loose strokes on an object or on a virtual sphere, a click inside a closed shape fills it with quads only (Spider Paint's VV in Rust: `src/vv.rs`, the same counts as its tests), Enter keeps it.
+**VV, the vector sketch.** V V (or `/vv`): loose strokes on an object or on a virtual sphere, a click inside a closed shape fills it with quads only (Spider Paint's VV in Rust: `src/vv.rs`, the same counts as its tests; what is closed to the eye fills at every size, with straight lines too), Enter keeps it.
 
 **A real place as a model.** `/area Pomáz 2km` (or a latitude and longitude, or a box; `res 1` … `6` for a coarser or finer terrain, 2 the default; where nothing is mapped, the terrain alone): the terrain from the Copernicus
 DEM, the roads and the buildings from OpenStreetMap, without AI, the same every time. The metadata names the sources.
 
 **Drive, walk, fog, sky.** `/drive-car` (arrows, Space, Esc; with the HUD a steering wheel), `/stand` or `. .` (stand on
 the surface and walk on it, W S A D, Esc), `/fog 2k`, `/bg dusk`.
+
+**Real groups.** Ctrl+G (`/group name`) makes one object of what is selected: a click, Tab, G R S, the gizmo, Ctrl+D,
+Shift+X, the store and the AI all take the whole group; groups nest, **Q** goes into one, Esc comes back out. One thin
+purple box marks all that is selected.
+
+**Two gizmos.** `\` (ű) switches between the gizmo standing on the surface and a **free** one: six arrows along the
+model's own axes (or the world's), **g** move, **'** (á) turn + size, x y z keep an axis, [+] a copy.
 
 **From Spider-Diorama.** The **gg gizmo** (G G): the ring turns a model round its up, the arrows move it along the
 surface (the foot following it), the dot slides it, ▲ ▼ size it, the top arrows lean it; Alt + drag and Ctrl+D copy it.
@@ -79,7 +86,7 @@ About 60 frames a second in the terminal: points are projected once per object, 
 picture is drawn twice as fine when still, once a pixel while moving. The globe takes ~2.7 ms a frame at 120 × 40.
 
 ```sh
-cargo test --release                                          # 47 tests
+cargo test --release                                          # 123 tests
 cargo test --release frame_bench -- --ignored --nocapture     # the frame time
 ```
 

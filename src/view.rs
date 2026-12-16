@@ -258,6 +258,7 @@ impl App {
             self.status_line(&mut g, sw, 0);
         }
         self.hud_text(&mut g, sw);
+        self.gg_text(&mut g, sw);
         if self.picker.is_some() {
             self.picker_panel(&mut g, cols, rows - 1);
         }

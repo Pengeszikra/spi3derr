@@ -1,6 +1,7 @@
 # Edit mode (Q)
 
-Put the cross on an object and press **Q**. That object is the active one, the others are dimmed, and the camera
+Put the cross on an object and press **Q** (on a group Q goes into the group first, see [Building](building.md); there Q
+on a part edits it). That object is the active one, the others are dimmed, and the camera
 targets it (with the eye inside the object it stays where it is). Every other object that comes nearer to the eye than
 the active object's nearest point is drawn only as thin lines, not as a solid, so nothing covers the active object, not
 even a neighbour beside it. **Q** again leaves; the camera goes back. With

@@ -55,7 +55,15 @@ Keep in the store; open the store
 
 ### Q
 
-Edit mode
+Edit mode (on a group: into the group)
+
+### Ctrl+G
+
+Group what is selected: one object from then on
+
+### \\ (ű)
+
+The other gizmo: the free one ↔ the standing one
 
 ### U, Shift+U
 

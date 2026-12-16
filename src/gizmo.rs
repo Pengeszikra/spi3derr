@@ -8,6 +8,14 @@
 //     it round its foot (a click: 5°)
 // Alt + dragging an arrow or the dot drags a copy (the original stays); Ctrl+D puts a copy beside it on the surface and the
 // gizmo goes onto the copy. Every drag is one undo step. Esc or Enter takes the gizmo off.
+//
+// The FREE gizmo (\ or ű switches between the two; G G puts on the one chosen last) does not stick to a surface: it sits in
+// the middle of the model, with six arrows along the model's own axes (/gg global, [local]: the world's X Y Z instead).
+//   - move (g): an arrow moves the model along its line, the dot in the plane of the picture
+//   - turn + size (' or á): the rings turn it round an axis (15° steps), an arrow sizes it along its line (with the world's
+//     axes: along X, Y or Z), the dot sizes it evenly
+// x, y (and [Z]) keep the dot's drag to that axis; [+] or Ctrl+D puts a copy beside it; Alt + a move drags a copy.
+// W A S D, the arrow keys, R and F stay the flight's.
 use crate::app::App;
 use crate::math::*;
 use crate::mesh::Mesh;
@@ -24,6 +32,10 @@ pub enum Handle {
     Shrink,
     /// 0..4 as the arrows
     Lean(usize),
+    /// the free gizmo: an arrow (0 1 2: along the axes, 3 4 5: against them), a ring round an axis, the dot in the middle
+    FAxis(usize),
+    FRing(usize),
+    FDot,
 }
 
 #[derive(Clone, Debug)]
@@ -36,6 +48,10 @@ pub struct Drag {
     pub f0: V3,
     pub n0: V3,
     pub u0: V3,
+    /// the free gizmo: the middle, the model's axes and the gizmo's size as the drag began
+    pub c0: V3,
+    pub ax0: [V3; 3],
+    pub r0: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +64,14 @@ pub struct Gg {
     pub n: V3,
     pub u: V3,
     pub drag: Option<Drag>,
+    /// the free gizmo (it does not stick to a surface): the model's middle and its own axes (they turn with it)
+    pub free: bool,
+    pub c: V3,
+    pub ax: [V3; 3],
+    /// the free gizmo: the model's own axes (or the world's), its tool (move, or turn + size), the axis the dot keeps to
+    pub local: bool,
+    pub shape: bool,
+    pub lock: Option<usize>,
 }
 
 /// What the gizmo looks like now: its size on the surface (R), the top circle's middle and radius.
@@ -255,6 +279,14 @@ impl App {
     /// Where a handle is on the picture (picture pixels), if it is in view.
     pub fn gg_handle_px(&self, h: Handle) -> Option<(f64, f64)> {
         let fr = self.frame.as_ref()?;
+        if self.gg.as_ref()?.free {
+            let (hs, rings) = self.gg_free_handles(&fr.cam, fr.img.w)?;
+            if let Handle::FRing(k) = h {
+                // (a point of the ring away from the arrows)
+                return rings.into_iter().find(|r| r.0 == k).and_then(|r| r.1.get(6).copied());
+            }
+            return hs.into_iter().find(|x| x.0 == h).map(|x| x.1);
+        }
         let (hs, _) = self.gg_handles(&fr.cam, fr.img.w)?;
         hs.into_iter().find(|x| x.0 == h).map(|x| x.1)
     }
@@ -262,8 +294,29 @@ impl App {
     /// The handle under a picture point (the nearest within reach), if any.
     pub fn gg_pick(&self, p: (f64, f64)) -> Option<Handle> {
         let fr = self.frame.as_ref()?;
-        let (hs, ring) = self.gg_handles(&fr.cam, fr.img.w)?;
         let reach = (fr.img.w as f64 * 0.022).max(2.5);
+        if self.gg.as_ref()?.free {
+            let (hs, rings) = self.gg_free_handles(&fr.cam, fr.img.w)?;
+            let mut best: (f64, Option<Handle>) = (reach, None);
+            for (h, q) in hs {
+                let d = dist2(p, q);
+                if d < best.0 {
+                    best = (d, Some(h));
+                }
+            }
+            if best.1.is_none() {
+                for (k, line) in rings {
+                    for w in line.windows(2) {
+                        let d = seg_dist(p, w[0], w[1]);
+                        if d < best.0 * 0.8 {
+                            best = (d, Some(Handle::FRing(k)));
+                        }
+                    }
+                }
+            }
+            return best.1;
+        }
+        let (hs, ring) = self.gg_handles(&fr.cam, fr.img.w)?;
         let mut best = (reach, None);
         for (h, q) in hs {
             // (on a tie the size wins, then the lean: a few pixels of preference)
@@ -317,9 +370,10 @@ impl App {
         let f = add(b.center, mul(n, low));
         let (r, _, _) = self.cam.basis();
         let u = perp(n, r);
-        self.gg = Some(Gg { obj, objs, f, n, u, drag: None });
+        let (local, shape) = self.gg.as_ref().filter(|g| g.free).map(|g| (g.local, g.shape)).unwrap_or((true, false));
+        self.gg = Some(Gg { obj, objs, f, n, u, drag: None, free: self.gg_free, c: b.center, ax: [u, n, cross(u, n)], local, shape, lock: None });
         let name = self.unit_name(obj);
-        self.note(format!("gizmo on {name} · ring: turn · arrows: move on the surface · dot: slide · ▲ ▼ size · top arrows lean · Alt+drag a copy · Ctrl+D a copy beside it · Esc off"));
+        self.note(if self.gg_free { format!("free gizmo on {name} · \\ the standing one") } else { format!("gizmo on {name} · \\ the free one") });
     }
 
     pub fn gg_off(&mut self) {
@@ -329,17 +383,346 @@ impl App {
         }
     }
 
-    /// The keys while the gizmo is on; true when used.
+    /// The keys of the gizmo; true when used. \ (ű on a Hungarian keyboard) chooses between the two gizmos, on or off.
     pub fn gg_key(&mut self, k: Key) -> bool {
-        if self.gg.is_none() {
-            return false;
+        if matches!(k, Key::Char('\\' | 'ű' | 'Ű')) {
+            self.gg_switch();
+            return true;
         }
+        let Some(g) = self.gg.as_ref() else { return false };
+        let free = g.free && g.drag.is_none();
         match k {
             Key::Esc | Key::Enter => self.gg_off(),
             Key::Ctrl('d') => self.gg_copy_beside(),
+            // the free gizmo's tools: ' (á) turn + size, g move; x y keep the dot to an axis. (W A S D, the arrows, R and
+            // F stay the flight's: s is "back" here as everywhere.)
+            Key::Char('\'' | 'á' | 'Á') if free => self.gg_tool(true),
+            Key::Char('g') if free => self.gg_tool(false),
+            Key::Char(c @ ('x' | 'y')) if free => self.gg_lock(if c == 'x' { 0 } else { 1 }),
             _ => return false,
         }
         self.dirty = true;
+        true
+    }
+
+    /// \, ű: the other gizmo (the standing one ↔ the free one); a gizmo that is on changes at once.
+    pub fn gg_switch(&mut self) {
+        self.gg_free = !self.gg_free;
+        self.dirty = true;
+        match self.gg.as_ref().map(|g| g.obj) {
+            Some(obj) => self.gg_on(obj),
+            None => self.note(if self.gg_free { "G G puts on the free gizmo (\\ the standing one)" } else { "G G puts on the standing gizmo (\\ the free one)" }),
+        }
+    }
+
+    /// The free gizmo's tool: move, or turn + size.
+    pub fn gg_tool(&mut self, shape: bool) {
+        let Some(g) = self.gg.as_mut().filter(|g| g.free) else { return };
+        g.shape = shape;
+        self.dirty = true;
+    }
+
+    /// The free gizmo: the model's own axes or the world's.
+    pub fn gg_frame(&mut self, local: bool) {
+        let Some(g) = self.gg.as_mut().filter(|g| g.free) else { return };
+        g.local = local;
+        self.dirty = true;
+    }
+
+    /// x y z: the dot's drag keeps to that axis (again: free).
+    pub fn gg_lock(&mut self, k: usize) {
+        let Some(g) = self.gg.as_mut().filter(|g| g.free) else { return };
+        g.lock = if g.lock == Some(k) { None } else { Some(k) };
+        self.dirty = true;
+    }
+
+    /// /gg [free | stand | local | global | move | size | x | y | z | copy | off]
+    pub fn gg_command(&mut self, arg: &str) {
+        match arg.trim() {
+            "free" | "stand" => {
+                if self.gg_free != (arg.trim() == "free") {
+                    self.gg_switch();
+                }
+            }
+            "" => match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()) {
+                Some(i) if self.gg.is_some() => {
+                    let _ = i;
+                    self.gg_off()
+                }
+                Some(i) => self.gg_on(i),
+                None => self.note("gg: put the cross on a model"),
+            },
+            "off" => self.gg_off(),
+            "copy" | "+" => self.gg_copy_beside(),
+            a if self.gg.as_ref().is_some_and(|g| g.free) => match a {
+                "local" => self.gg_frame(true),
+                "global" | "world" => self.gg_frame(false),
+                "move" => self.gg_tool(false),
+                "size" | "turn" | "shape" => self.gg_tool(true),
+                "x" => self.gg_lock(0),
+                "y" => self.gg_lock(1),
+                "z" => self.gg_lock(2),
+                _ => self.note("/gg free · stand · local · global · move · size · x · y · z · copy · off"),
+            },
+            _ => self.note("/gg free · stand (and with the free gizmo on: local · global · move · size · x · y · z) · copy · off"),
+        }
+    }
+
+    /// The free gizmo's axes now: the model's own, or the world's.
+    fn gg_axes(g: &Gg, own: [V3; 3]) -> [V3; 3] {
+        if g.local { own } else { [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }
+    }
+
+    /// The free gizmo's size in metres: the model's, never smaller than a few percent of the picture.
+    pub fn gg_free_r(&self, cam: &Camera, img_w: usize) -> Option<f64> {
+        let g = self.gg.as_ref()?;
+        let b = self.bounds_of(&g.objs)?;
+        let z = cam.to_view(g.c)[2].max(cam.near);
+        Some((b.radius * 0.8).max(img_w as f64 * 0.07 / (cam.k / z)))
+    }
+
+    /// The free gizmo's handles on the picture, and its rings (turn + size only) as polylines.
+    #[allow(clippy::type_complexity)]
+    fn gg_free_handles(&self, cam: &Camera, img_w: usize) -> Option<(Vec<(Handle, (f64, f64))>, Vec<(usize, Vec<(f64, f64)>)>)> {
+        let g = self.gg.as_ref()?;
+        let r = self.gg_free_r(cam, img_w)?;
+        let ax = Self::gg_axes(g, g.ax);
+        let pr = |p: V3| {
+            let (x, y, z) = cam.project(p);
+            (z > cam.near).then_some((x, y))
+        };
+        let mut hs = vec![];
+        if let Some(p) = pr(g.c) {
+            hs.push((Handle::FDot, p));
+        }
+        for k in 0..6 {
+            let a = mul(ax[k % 3], if k < 3 { 1.0 } else { -1.0 });
+            if let Some(p) = pr(add(g.c, mul(a, r * 1.25))) {
+                hs.push((Handle::FAxis(k), p));
+            }
+        }
+        let mut rings = vec![];
+        if g.shape {
+            for k in 0..3 {
+                let (a, b) = (ax[(k + 1) % 3], ax[(k + 2) % 3]);
+                let line: Vec<(f64, f64)> = (0..=48)
+                    .filter_map(|i| {
+                        let t = i as f64 / 48.0 * std::f64::consts::TAU;
+                        pr(add(g.c, add(mul(a, r * 0.85 * t.cos()), mul(b, r * 0.85 * t.sin()))))
+                    })
+                    .collect();
+                rings.push((k, line));
+            }
+        }
+        Some((hs, rings))
+    }
+
+    /// A drag of the free gizmo's held handle to the picture point `p`.
+    fn gg_free_drag(&mut self, p: (f64, f64), g: &Gg, d: &Drag, cam: &Camera, img_w: usize) {
+        let c0 = d.c0;
+        let ax = Self::gg_axes(g, d.ax0);
+        let s0 = cam.project(c0);
+        // the drag measured along a world direction, in metres at the middle
+        let along = |a: V3| -> f64 {
+            let z = cam.to_view(c0)[2].max(cam.near);
+            let eps = z * 0.01;
+            let q = cam.project(add(c0, mul(a, eps)));
+            let sd = ((q.0 - s0.0) / eps, (q.1 - s0.1) / eps);
+            let l2 = sd.0 * sd.0 + sd.1 * sd.1;
+            if l2 < 1e-12 { 0.0 } else { ((p.0 - d.m0.0) * sd.0 + (p.1 - d.m0.1) * sd.1) / l2 }
+        };
+        // the dot with an axis kept: as that axis' arrow
+        let handle = match (d.handle, g.lock) {
+            (Handle::FDot, Some(k)) => Handle::FAxis(k),
+            (h, _) => h,
+        };
+        match handle {
+            Handle::FAxis(k) => {
+                let a = mul(ax[k % 3], if k < 3 { 1.0 } else { -1.0 });
+                let t = along(a);
+                if !g.shape {
+                    let by = mul(a, t);
+                    self.gg_set(&d.origs, |q| add(q, by));
+                    if let Some(gm) = self.gg.as_mut() {
+                        gm.c = add(c0, by);
+                    }
+                } else {
+                    // the arrow's tip dragged twice as far from the middle: twice as long along that line
+                    let reach = d.r0 * 1.25;
+                    let f = ((reach + t) / reach).max(0.05);
+                    let line = ax[k % 3];
+                    self.gg_set(&d.origs, |q| add(q, mul(line, dot(sub(q, c0), line) * (f - 1.0))));
+                }
+            }
+            Handle::FDot => {
+                if !g.shape {
+                    // in the plane of the picture, through the middle
+                    let depth = dot(sub(c0, cam.eye), cam.f);
+                    let at = |px: (f64, f64)| {
+                        let ray = cam.ray(px.0, px.1);
+                        add(cam.eye, mul(ray, depth / dot(ray, cam.f).max(1e-9)))
+                    };
+                    let by = sub(at(p), at(d.m0));
+                    self.gg_set(&d.origs, |q| add(q, by));
+                    if let Some(gm) = self.gg.as_mut() {
+                        gm.c = add(c0, by);
+                    }
+                } else {
+                    let k = (-(p.1 - d.m0.1) / (img_w as f64 * 0.25)).exp();
+                    self.gg_set(&d.origs, |q| add(c0, mul(sub(q, c0), k)));
+                }
+            }
+            Handle::FRing(k) => {
+                let axis = ax[k % 3];
+                let a0 = (d.m0.1 - s0.1).atan2(d.m0.0 - s0.0);
+                let a1 = (p.1 - s0.1).atan2(p.0 - s0.0);
+                let mut da = a1 - a0;
+                while da > std::f64::consts::PI {
+                    da -= std::f64::consts::TAU;
+                }
+                while da < -std::f64::consts::PI {
+                    da += std::f64::consts::TAU;
+                }
+                let facing = if dot(axis, sub(cam.eye, c0)) >= 0.0 { 1.0 } else { -1.0 };
+                let ang = ((-da * facing) / (15.0 * DEG)).round() * 15.0 * DEG;
+                self.gg_set(&d.origs, |q| add(c0, turn(sub(q, c0), axis, ang)));
+                if let Some(gm) = self.gg.as_mut() {
+                    gm.ax = [turn(d.ax0[0], axis, ang), turn(d.ax0[1], axis, ang), turn(d.ax0[2], axis, ang)];
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The free gizmo drawn on the picture: the axes in their colours (x red, y green, z blue).
+    fn gg_free_marks(&self, img: &mut Image, cam: &Camera, img_w: usize) {
+        let Some(g) = self.gg.as_ref() else { return };
+        let Some(r) = self.gg_free_r(cam, img_w) else { return };
+        let ax = Self::gg_axes(g, g.ax);
+        let held = g.drag.as_ref().map(|d| d.handle);
+        const AXIS: [[u8; 3]; 3] = [[255, 107, 107], [105, 219, 124], [116, 192, 252]];
+        let wl = |img: &mut Image, a: V3, b: V3, c: [u8; 3]| crate::view::wline(img, cam, a, b, c, false);
+        let view = norm(sub(g.c, cam.eye));
+        for k in 0..6 {
+            let a = mul(ax[k % 3], if k < 3 { 1.0 } else { -1.0 });
+            let c = if held == Some(Handle::FAxis(k)) || (g.lock == Some(k % 3) && held == Some(Handle::FDot)) { HOT } else { AXIS[k % 3] };
+            let (b0, tip) = (add(g.c, mul(a, r * 0.3)), add(g.c, mul(a, r * 1.25)));
+            wl(img, b0, tip, c);
+            let mut side = cross(a, view);
+            if len(side) < 1e-6 {
+                side = cam.r;
+            }
+            let side = norm(side);
+            if g.shape {
+                // a bar across the tip: it sizes along the line
+                wl(img, add(tip, mul(side, r * 0.1)), sub(tip, mul(side, r * 0.1)), c);
+            } else {
+                let back = sub(tip, mul(a, r * 0.18));
+                wl(img, tip, add(back, mul(side, r * 0.09)), c);
+                wl(img, tip, sub(back, mul(side, r * 0.09)), c);
+            }
+        }
+        if g.shape {
+            for k in 0..3 {
+                let (a, b) = (ax[(k + 1) % 3], ax[(k + 2) % 3]);
+                let c = if held == Some(Handle::FRing(k)) { HOT } else { AXIS[k] };
+                let at = |t: f64| add(g.c, add(mul(a, r * 0.85 * t.cos()), mul(b, r * 0.85 * t.sin())));
+                for i in 0..48 {
+                    wl(img, at(i as f64 / 48.0 * std::f64::consts::TAU), at((i + 1) as f64 / 48.0 * std::f64::consts::TAU), c);
+                }
+            }
+        }
+        // the dot: a small diamond on the picture (the kept axis' colour)
+        let (x, y, z) = cam.project(g.c);
+        if z > cam.near {
+            let c = if held == Some(Handle::FDot) { HOT } else { g.lock.map(|k| AXIS[k]).unwrap_or(INK) };
+            let t = (img_w as f64 * 0.012).max(1.5);
+            let zz = cam.near * 1.0001;
+            let pts = [(x, y - t), (x + t, y), (x, y + t), (x - t, y)];
+            for i in 0..4 {
+                let (a, b) = (pts[i], pts[(i + 1) % 4]);
+                crate::view::line(img, (a.0, a.1, zz), (b.0, b.1, zz), c, false);
+            }
+        }
+    }
+
+    /// The gizmo's text on the cells (the picture starts at x0): one line of help at the top in the middle (not in zen, not
+    /// on a narrow picture such as a phone's), and under it the free gizmo's keys for the pointer.
+    pub fn gg_text(&self, g: &mut crate::term::Grid, x0: usize) {
+        let Some(gg) = self.gg.as_ref() else { return };
+        if self.zen || self.help_on || self.picker.is_some() {
+            return;
+        }
+        let pw = g.w.saturating_sub(x0);
+        let ink = crate::hud::ink(self.backdrop());
+        let label = |g: &mut crate::term::Grid, x: usize, y: usize, s: &str, fg: [u8; 3]| {
+            for (i, ch) in s.chars().enumerate() {
+                if x + i < g.w && y < g.h {
+                    let bg = if self.gpu { crate::hud::CLEAR } else { g.get(x + i, y).bg };
+                    g.set(x + i, y, crate::term::Cell { fg, bg, ch, bold: true });
+                }
+            }
+        };
+        if pw >= 70 {
+            let help = self.gg_help();
+            let n = help.chars().count();
+            let s: String = if n > pw.saturating_sub(2) { help.chars().take(pw.saturating_sub(2)).collect() } else { help };
+            label(g, x0 + (pw.saturating_sub(s.chars().count())) / 2, 1, &s, ink);
+        }
+        if gg.free {
+            for (s, x, y, on, _) in self.gg_tags(pw) {
+                label(g, x0 + x, y, &s, if on { HOT } else { ink });
+            }
+        }
+    }
+
+    /// The one line of help of the gizmo that is on.
+    pub fn gg_help(&self) -> String {
+        match self.gg.as_ref() {
+            Some(g) if g.free && g.shape => "free gizmo, turn + size · rings turn · bars size along a line · dot sizes evenly · g move · x y axis · \\ standing · Esc".into(),
+            Some(g) if g.free => "free gizmo, move · arrows move along a line · dot moves freely · ' turn + size · x y axis · ^D copy · \\ standing · Esc".into(),
+            Some(_) => "gizmo · ring turns · arrows move on the surface · dot slides · ▲ ▼ size · top arrows lean · ^D copy · \\ free · Esc".into(),
+            None => String::new(),
+        }
+    }
+
+    /// The free gizmo's keys for the pointer: (label, x, y in the picture's cells, lit, what it does).
+    pub fn gg_tags(&self, pw: usize) -> Vec<(String, usize, usize, bool, &'static str)> {
+        let Some(g) = self.gg.as_ref().filter(|g| g.free) else { return vec![] };
+        let items: [(&str, bool, &'static str); 6] = [
+            (if g.local { "[local]" } else { "[global]" }, false, "frame"),
+            (if g.shape { "[turn+size]" } else { "[move]" }, false, "tool"),
+            ("[+]", false, "copy"),
+            ("[X]", g.lock == Some(0), "x"),
+            ("[Y]", g.lock == Some(1), "y"),
+            ("[Z]", g.lock == Some(2), "z"),
+        ];
+        let total: usize = items.iter().map(|i| i.0.chars().count() + 1).sum::<usize>() - 1;
+        let mut x = pw.saturating_sub(total) / 2;
+        let mut out = vec![];
+        for (s, on, id) in items {
+            out.push((s.to_string(), x, 2, on, id));
+            x += s.chars().count() + 1;
+        }
+        out
+    }
+
+    /// A press on one of the free gizmo's keys (cells of the whole grid); true when it took it.
+    pub fn gg_tag_mouse(&mut self, b: u32, x: usize, y: usize, release: bool) -> bool {
+        if release || b & 32 != 0 || b & 64 != 0 || b & 3 != 0 || self.zen || !self.gg.as_ref().is_some_and(|g| g.free) {
+            return false;
+        }
+        let (x0, _, pw, _) = self.pic_rect;
+        let Some(id) = self.gg_tags(pw).into_iter().find(|t| y == t.2 && x >= x0 + t.1 && x < x0 + t.1 + t.0.chars().count()).map(|t| t.4) else { return false };
+        let g = self.gg.as_ref().unwrap();
+        match id {
+            "frame" => self.gg_frame(!g.local),
+            "tool" => self.gg_tool(!g.shape),
+            "copy" => self.gg_copy_beside(),
+            "x" => self.gg_lock(0),
+            "y" => self.gg_lock(1),
+            _ => self.gg_lock(2),
+        }
         true
     }
 
@@ -383,8 +766,19 @@ impl App {
         self.push_undo();
         let Some(i) = self.gg_copy() else { return };
         let origs = self.gg_meshes();
-        let target = add(g.f, mul(g.u, (wide * 2.4).max(self.unit * 0.1)));
-        self.gg_place(&origs, g.f, g.n, target);
+        if g.free {
+            // beside it along its first axis, by its own width there (nothing to stand on)
+            let a = Self::gg_axes(&g, g.ax)[0];
+            let w = g.objs.iter().flat_map(|&i| self.scene.objects[i].mesh.positions.iter()).map(|p| dot(sub(*p, g.c), a).abs()).fold(0.0, f64::max);
+            let by = mul(a, (w * 2.4).max(self.unit * 0.1));
+            self.gg_set(&origs, |q| add(q, by));
+            if let Some(gm) = self.gg.as_mut() {
+                gm.c = add(g.c, by);
+            }
+        } else {
+            let target = add(g.f, mul(g.u, (wide * 2.4).max(self.unit * 0.1)));
+            self.gg_place(&origs, g.f, g.n, target);
+        }
         let name = self.unit_name(i);
         self.note(format!("copy: {name} · the gizmo is on it"));
     }
@@ -443,14 +837,16 @@ impl App {
         let dragging = self.gg.as_ref().is_some_and(|g| g.drag.is_some());
         if !motion && !release && button == 0 && !dragging {
             let Some(h) = self.gg_pick(p) else { return false };
+            let r0 = self.frame.as_ref().and_then(|fr| self.gg_free_r(&fr.cam, fr.img.w)).unwrap_or(1.0);
             self.push_undo();
-            if alt && matches!(h, Handle::Arrow(_) | Handle::Dot) {
+            let moving = self.gg.as_ref().is_some_and(|g| !g.shape);
+            if alt && (matches!(h, Handle::Arrow(_) | Handle::Dot) || (moving && matches!(h, Handle::FAxis(_) | Handle::FDot))) {
                 self.gg_copy();
                 self.hud.alt = false;
             }
             let origs = self.gg_meshes();
             let g = self.gg.as_mut().unwrap();
-            g.drag = Some(Drag { handle: h, m0: p, moved: false, origs, f0: g.f, n0: g.n, u0: g.u });
+            g.drag = Some(Drag { handle: h, m0: p, moved: false, origs, f0: g.f, n0: g.n, u0: g.u, c0: g.c, ax0: g.ax, r0 });
             self.dirty = true;
             return true;
         }
@@ -476,7 +872,7 @@ impl App {
                         Handle::Grow => self.gg_size(&d, 1.1),
                         Handle::Shrink => self.gg_size(&d, 1.0 / 1.1),
                         Handle::Lean(k) => self.gg_lean(&d, k, 5.0 * DEG),
-                        Handle::Arrow(_) | Handle::Dot | Handle::Ring => {
+                        Handle::Arrow(_) | Handle::Dot | Handle::Ring | Handle::FAxis(_) | Handle::FRing(_) | Handle::FDot => {
                             // (nothing moved: no undo step for it)
                             if !self.undo_is_empty() {
                                 self.drop_undo();
@@ -515,6 +911,9 @@ impl App {
         let Some(fr) = self.frame.as_ref() else { return };
         let cam = fr.cam;
         let img_w = fr.img.w;
+        if g.free {
+            return self.gg_free_drag(p, &g, &d, &cam, img_w);
+        }
         let s0 = cam.project(d.f0);
         let along = |a: V3| -> f64 {
             // the drag measured along a world direction, in metres at the foot
@@ -578,12 +977,16 @@ impl App {
                 let ang = (along(a) / (r * 2.0)).clamp(-1.5, 1.5);
                 self.gg_lean(&d, k, ang);
             }
+            Handle::FAxis(_) | Handle::FRing(_) | Handle::FDot => {}
         }
     }
 
     /// The gizmo drawn on the picture.
     pub fn gg_marks(&self, img: &mut Image, cam: &Camera, img_w: usize) {
         let Some(g) = self.gg.as_ref() else { return };
+        if g.free {
+            return self.gg_free_marks(img, cam, img_w);
+        }
         let Some(s) = self.gg_shape(cam, img_w) else { return };
         let held = g.drag.as_ref().map(|d| d.handle);
         let col = |h: Handle| if held == Some(h) { HOT } else { INK };

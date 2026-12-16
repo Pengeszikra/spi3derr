@@ -370,6 +370,8 @@ pub struct App {
     dot_turned: bool,
     /// G G: the gizmo on a model
     pub gg: Option<crate::gizmo::Gg>,
+    /// which gizmo G G puts on: the free one (\ or ű switches), or the one standing on the surface
+    pub gg_free: bool,
     /// Y Y: the blade (a katana on the surface; . cuts)
     pub blade: Option<crate::blade::Blade>,
 }
@@ -473,6 +475,7 @@ impl App {
             vv: Default::default(),
             blade: None,
             gg: None,
+            gg_free: false,
             walk: None,
             dot_turned: false,
         };
@@ -2969,6 +2972,7 @@ impl App {
                 let t = self.groups_text();
                 self.note(t);
             }
+            "gg" => self.gg_command(&arg),
             "lock" => self.lock_command(true),
             "unlock" => self.lock_command(false),
             "drive-car" | "drive" => {
@@ -3283,6 +3287,10 @@ impl App {
             return;
         }
         if self.edit.is_none() && self.gg_key(k) {
+            // (a G that chose the free gizmo's move tool still counts as the first G of G G)
+            if k == Key::Char('g') {
+                self.last_key = Some((k, Instant::now()));
+            }
             return;
         }
         if k == Key::Char('?') {
@@ -3504,7 +3512,7 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.hud_mouse(b, x, y, release) {
+        if self.gg_tag_mouse(b, x, y, release) || self.hud_mouse(b, x, y, release) {
             self.dirty = true;
             return;
         }
@@ -4132,6 +4140,11 @@ mod tests {
     }
 
     /// the cell of the picture where an object shows (its box's middle seen on the screen)
+    /// a row of the grid as text
+    fn lines_plain(a: &mut App, y: usize) -> String {
+        let g = a.draw(100, 32);
+        (0..g.w).map(|x| g.cells[y * g.w + x].ch).collect()
+    }
     fn cell_of(a: &App, i: usize) -> (usize, usize) {
         let fr = a.frame.as_ref().unwrap();
         for y in 0..fr.img.h {
@@ -4631,6 +4644,140 @@ mod tests {
         assert_eq!(a.scene.objects.len(), 6);
         assert_eq!(a.gg.as_ref().unwrap().objs, vec![4, 5]);
         assert_eq!(a.scene.objects[4].group(), "table-1");
+    }
+
+    #[test]
+    fn the_free_gizmo_moves_sizes_and_turns_along_the_models_axes() {
+        use crate::gizmo::Handle;
+        let mut a = grouped();
+        // (U takes the gizmo off with the step: G G puts it on again, with the tool it had)
+        let regg = |a: &mut App| {
+            a.mouse = None;
+            a.draw(100, 32);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            keys(a, "gg");
+            assert!(a.gg.is_some());
+        };
+        // \ chooses the free gizmo (ű on a Hungarian keyboard), G G puts it on the whole group
+        a.key(Key::Char('\\'));
+        assert!(a.gg_free);
+        keys(&mut a, "gg");
+        let g = a.gg.clone().expect("the gizmo is on");
+        assert!(g.free && g.local && !g.shape);
+        assert_eq!(g.objs, vec![1, 2]);
+        let c0 = a.bounds_of(&[1, 2]).unwrap().center;
+        assert!(len(sub(g.c, c0)) < 1e-9);
+        // an arrow moves it along its line only, nothing follows a surface
+        let ax = g.ax[0];
+        let h = a.gg_handle_px(Handle::FAxis(0)).unwrap();
+        let dot_px = a.gg_handle_px(Handle::FDot).unwrap();
+        gg_drag(&mut a, h, (h.0 + (h.0 - dot_px.0) * 0.6, h.1 + (h.1 - dot_px.1) * 0.6), false);
+        let by = sub(a.bounds_of(&[1, 2]).unwrap().center, c0);
+        let t = dot(by, ax);
+        assert!(t > 0.2 && len(sub(by, mul(ax, t))) < 1e-9, "along its own axis: {by:?} {ax:?}");
+        assert!(len(sub(a.gg.as_ref().unwrap().c, add(c0, by))) < 1e-9, "the gizmo went with it");
+        keys(&mut a, "u");
+        regg(&mut a);
+        // s and the down arrow stay the flight's (back), they do not bring the size on
+        a.vel = [0.0; 3];
+        a.key(Key::Char('s'));
+        assert!(!a.gg.as_ref().unwrap().shape && a.tool.is_none() && a.vel[2] < 0.0, "{:?}", a.vel);
+        a.key(Key::Down);
+        assert!(!a.gg.as_ref().unwrap().shape && a.vel[2] < 0.0);
+        a.key(Key::Char(' '));
+        // ' (á): turn + size. An arrow's bar sizes along that line only
+        a.key(Key::Char('á'));
+        assert!(a.gg.as_ref().unwrap().shape);
+        a.key(Key::Char('g'));
+        assert!(!a.gg.as_ref().unwrap().shape, "g: move again");
+        std::thread::sleep(std::time::Duration::from_millis(500)); // (not a second G of G G)
+        a.key(Key::Char('\''));
+        assert!(a.gg.as_ref().unwrap().shape);
+        a.draw(100, 32);
+        let span = |a: &App, d: V3| {
+            let v: Vec<f64> = [1, 2].iter().flat_map(|&i| a.scene.objects[i].mesh.positions.iter()).map(|p| dot(*p, d)).collect();
+            v.iter().cloned().fold(f64::NEG_INFINITY, f64::max) - v.iter().cloned().fold(f64::INFINITY, f64::min)
+        };
+        let g = a.gg.clone().unwrap();
+        let (w0, h0) = (span(&a, g.ax[0]), span(&a, g.ax[1]));
+        let h = a.gg_handle_px(Handle::FAxis(0)).unwrap();
+        let dot_px = a.gg_handle_px(Handle::FDot).unwrap();
+        gg_drag(&mut a, h, (h.0 + (h.0 - dot_px.0), h.1 + (h.1 - dot_px.1)), false);
+        let (w1, h1) = (span(&a, g.ax[0]), span(&a, g.ax[1]));
+        assert!(w1 / w0 > 1.5 && w1 / w0 < 2.5 && (h1 - h0).abs() < 1e-9, "{w0} → {w1}, {h0} → {h1}");
+        keys(&mut a, "u");
+        regg(&mut a);
+        // a ring turns it round its axis, the middle stays
+        a.gg_tool(true);
+        a.draw(100, 32);
+        let before = a.scene.objects[1].mesh.clone();
+        let r = a.gg_handle_px(Handle::FRing(1)).unwrap();
+        let dot_px = a.gg_handle_px(Handle::FDot).unwrap();
+        let (vx, vy) = (r.0 - dot_px.0, r.1 - dot_px.1);
+        gg_drag(&mut a, r, (dot_px.0 - vy, dot_px.1 + vx * 0.5), false);
+        assert_ne!(a.scene.objects[1].mesh, before);
+        assert!(len(sub(a.bounds_of(&[1, 2]).unwrap().center, c0)) < 0.3);
+        keys(&mut a, "u");
+        regg(&mut a);
+        // the keys for the pointer: [local] ↔ [global], [X] keeps the dot to x, [+] a copy beside it
+        let x0 = a.pic_rect.0;
+        let press = |a: &mut App, id: &str| {
+            let t = a.gg_tags(a.pic_rect.2).into_iter().find(|t| t.4 == id).unwrap();
+            a.mouse_ev(0, x0 + t.1 + 1, t.2, false);
+            a.mouse_ev(0, x0 + t.1 + 1, t.2, true);
+            a.draw(100, 32);
+        };
+        press(&mut a, "frame");
+        assert!(!a.gg.as_ref().unwrap().local);
+        press(&mut a, "x");
+        assert_eq!(a.gg.as_ref().unwrap().lock, Some(0));
+        press(&mut a, "tool");
+        assert!(a.gg.as_ref().unwrap().shape);
+        press(&mut a, "tool");
+        assert!(!a.gg.as_ref().unwrap().shape);
+        let d = a.gg_handle_px(Handle::FDot).unwrap();
+        gg_drag(&mut a, d, (d.0 + 14.0, d.1 + 5.0), false);
+        let by = sub(a.bounds_of(&[1, 2]).unwrap().center, c0);
+        assert!(by[0].abs() > 0.1 && by[1].abs() < 1e-9 && by[2].abs() < 1e-9, "the world's x only: {by:?}");
+        press(&mut a, "copy");
+        assert_eq!(a.scene.objects.len(), 6);
+        assert_eq!(a.gg.as_ref().unwrap().objs, vec![4, 5]);
+        // the help is one line at the top in the middle; zen hides it, the gizmo stays
+        let row = |a: &mut App| lines_plain(a, 1);
+        assert!(row(&mut a).contains("free gizmo, move"), "{:?}", row(&mut a));
+        a.zen = true;
+        assert!(!row(&mut a).contains("free gizmo"));
+        assert!(a.gg.is_some());
+        a.zen = false;
+        // \: the standing gizmo again, on the same model
+        a.key(Key::Char('ű'));
+        assert!(!a.gg_free && a.gg.as_ref().is_some_and(|g| !g.free && g.objs == vec![4, 5]));
+        assert!(row(&mut a).contains("ring turns"));
+    }
+
+    /// pictures of the group marks and the two gizmos, for the eye (cargo test --release shots -- --ignored)
+    #[test]
+    #[ignore]
+    fn shots() {
+        let save = |a: &mut App, name: &str| {
+            a.draw(240, 80);
+            let fr = a.frame.as_ref().unwrap();
+            let p = crate::mcp::png(fr.img.w, fr.img.h, &fr.img.rgb);
+            std::fs::write(format!("/tmp/rr-{name}.png"), p).unwrap();
+        };
+        let mut a = grouped();
+        a.sel = vec![1, 2, 3];
+        a.target = Some(Tgt::Obj(1));
+        save(&mut a, "sel");
+        a.sel.clear();
+        a.target = None;
+        a.draw(240, 80);
+        keys(&mut a, "gg");
+        save(&mut a, "stand");
+        a.key(Key::Char('ű'));
+        save(&mut a, "free-move");
+        a.key(Key::Char('á'));
+        save(&mut a, "free-shape");
     }
 
     #[test]

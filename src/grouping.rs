@@ -97,12 +97,18 @@ impl App {
     /// Copies of these objects, at the same place, as the last objects of the scene: a copied group is a new group beside
     /// the original (it and every group in it under a fresh name). Their indices.
     pub fn copy_objs(&mut self, objs: &[usize]) -> Vec<usize> {
+        let at: Vec<Option<String>> = objs.iter().map(|&i| self.unit_key(i)).collect();
+        self.copy_objs_of(objs, &at)
+    }
+
+    /// The same, the copied group of each object given (its path joined; None: the object alone is copied, where it is).
+    pub fn copy_objs_of(&mut self, objs: &[usize], units: &[Option<String>]) -> Vec<usize> {
         let mut renamed: Vec<(String, String)> = vec![];
         let mut fresh = vec![];
-        for &i in objs {
+        for (n, &i) in objs.iter().enumerate() {
             let Some(src) = self.scene.objects.get(i) else { continue };
             let mut o = src.clone();
-            if let Some(key) = self.unit_key(i) {
+            if let Some(key) = units.get(n).cloned().flatten() {
                 let at = groups::path(&key);
                 let given: Vec<String> = renamed.iter().map(|(_, b)| b.clone()).collect();
                 let mut rename = |old: &str| -> String {
