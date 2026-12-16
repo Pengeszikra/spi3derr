@@ -2,8 +2,9 @@
 //
 // Loose strokes (3D points on a carrier: a plane, a sphere – a globe or the virtual drawing sphere –, or any mesh) are taken
 // into a 2D chart of the carrier, made splines (Ramer–Douglas–Peucker + centripetal Catmull-Rom: the density they were drawn
-// with does not matter), and joined as Rustroke joins them: ends near each other merge, an end near a line snaps onto it,
-// crossings split, loose ends within the gap are bridged, overshoots and dangling chains are pruned (Tarjan's bridges), the
+// with does not matter), and joined as Rustroke joins them: crossings split first (the lines as drawn), then a loose end is
+// closed onto a line near it or to another loose end within the gap (never across a line; an overshoot reaches for nothing),
+// overshoots and dangling chains are pruned (Tarjan's bridges), the
 // faces are traced by the angle of the edges at each node. The region round the fill point (with its holes) is filled with
 // quads only: the loops resampled (corners kept), a triangular lattice inside, Bowyer–Watson Delaunay with the contour kept by
 // midpoint refinement, triangles paired into good quads, one subdivision (a quad → 4, a triangle → 3: every face a quad), a
@@ -63,7 +64,9 @@ fn seg_dist(p: P2, poly: &[P2]) -> f64 {
 fn crossing(a: P2, b: P2, c: P2, d: P2) -> Option<(f64, f64, P2)> {
     let (r, s) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
     let den = r[0] * s[1] - r[1] * s[0];
-    if den.abs() < 1e-18 {
+    // parallel (by the angle, not by an absolute number: the next piece of a straight line is parallel up to rounding, and a
+    // "crossing" worked out of that noise lies anywhere along it)
+    if den.abs() <= 1e-9 * r[0].hypot(r[1]) * s[0].hypot(s[1]) {
         return None;
     }
     let qp = [c[0] - a[0], c[1] - a[1]];
@@ -422,103 +425,9 @@ fn ekey(a: usize, b: usize) -> (usize, usize) {
 
 /// Lines (chart polylines) → the planar graph and its faces (see the top).
 pub fn topology(lines: &[Vec<P2>], tol: f64, gap: f64) -> Topology {
-    let mut l: Vec<Vec<P2>> = lines.iter().filter(|l| l.len() >= 2).cloned().collect();
-    // 1. endpoint merging
-    let mut ends: Vec<(usize, usize)> = vec![];
-    for (i, line) in l.iter_mut().enumerate() {
-        let last = line.len() - 1;
-        if d2(line[0], line[last]) <= tol && line.len() > 2 {
-            line[last] = line[0];
-        }
-        ends.push((i, 0));
-        ends.push((i, last));
-    }
-    let mut parent: Vec<usize> = (0..ends.len()).collect();
-    fn find(p: &mut Vec<usize>, x: usize) -> usize {
-        let mut r = x;
-        while p[r] != r {
-            r = p[r];
-        }
-        let mut y = x;
-        while p[y] != r {
-            let n = p[y];
-            p[y] = r;
-            y = n;
-        }
-        r
-    }
-    for i in 0..ends.len() {
-        for j in i + 1..ends.len() {
-            let (a, b) = (ends[i], ends[j]);
-            if a.0 == b.0 && l[a.0].len() <= 2 {
-                continue;
-            }
-            if d2(l[a.0][a.1], l[b.0][b.1]) <= tol {
-                let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-                parent[ri] = rj;
-            }
-        }
-    }
-    let mut groups: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
-    let mut order = vec![];
-    for (i, e) in ends.iter().enumerate() {
-        let r = find(&mut parent, i);
-        if !groups.contains_key(&r) {
-            order.push(r);
-        }
-        groups.entry(r).or_default().push(*e);
-    }
-    let mut merged: HashSet<(usize, usize)> = HashSet::new();
-    for r in order {
-        let g = &groups[&r];
-        if g.len() < 2 {
-            continue;
-        }
-        let mut c = [0.0, 0.0];
-        for e in g {
-            c[0] += l[e.0][e.1][0] / g.len() as f64;
-            c[1] += l[e.0][e.1][1] / g.len() as f64;
-        }
-        for e in g {
-            l[e.0][e.1] = c;
-            merged.insert(*e);
-        }
-    }
-    // 2. a loose end near another line (or far along its own) lands on it
-    for &(el, at) in &ends {
-        if merged.contains(&(el, at)) {
-            continue;
-        }
-        let at = if at == 0 { 0 } else { l[el].len() - 1 };
-        let p = l[el][at];
-        let own = &l[el];
-        let mut arc = vec![0.0];
-        for k in 1..own.len() {
-            arc.push(arc[k - 1] + d2(own[k - 1], own[k]));
-        }
-        let from = if at == 0 { 0.0 } else { arc[arc.len() - 1] };
-        let mut best: Option<(f64, P2, usize, usize)> = None;
-        for (li, line) in l.iter().enumerate() {
-            for k in 0..line.len() - 1 {
-                if li == el && (arc[k] - from).abs().min((arc[k + 1] - from).abs()) < tol * 3.0 {
-                    continue;
-                }
-                let (_, q, d) = near_on_seg(p, line[k], line[k + 1]);
-                if d <= tol && best.is_none_or(|b| d < b.0) {
-                    best = Some((d, q, li, k));
-                }
-            }
-        }
-        if let Some((_, q, li, k)) = best {
-            let dir = [q[0] - p[0], q[1] - p[1]];
-            let dl = dir[0].hypot(dir[1]);
-            l[el][at] = if dl > 1e-12 { [q[0] + dir[0] / dl * tol * 0.05, q[1] + dir[1] / dl * tol * 0.05] } else { q };
-            if dl <= 1e-12 {
-                l[li].insert(k + 1, q);
-            }
-        }
-    }
-    // 3. segments, crossings split (a grid keeps it near linear)
+    let l: Vec<Vec<P2>> = lines.iter().filter(|l| l.len() >= 2).cloned().collect();
+    // 1. segments, crossings split (a grid keeps it near linear). The lines are taken as they were drawn: nothing is moved
+    // before the crossings are known, so a line that crosses another keeps its crossing whatever the tolerance is.
     struct Seg {
         a: P2,
         b: P2,
@@ -534,18 +443,24 @@ pub fn topology(lines: &[Vec<P2>], tol: f64, gap: f64) -> Topology {
     }
     let cs = (tol * 4.0).max(1e-9);
     let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut cells: Vec<(i64, i64)> = vec![]; // (the cells in the order they were first met: the same result every run)
     for (i, s) in segs.iter().enumerate() {
         let (x0, x1) = ((s.a[0].min(s.b[0]) / cs).floor() as i64, (s.a[0].max(s.b[0]) / cs).floor() as i64);
         let (y0, y1) = ((s.a[1].min(s.b[1]) / cs).floor() as i64, (s.a[1].max(s.b[1]) / cs).floor() as i64);
         for x in x0..=x1 {
             for y in y0..=y1 {
-                grid.entry((x, y)).or_default().push(i);
+                let e = grid.entry((x, y)).or_insert_with(|| {
+                    cells.push((x, y));
+                    vec![]
+                });
+                e.push(i);
             }
         }
     }
     let mut tested: HashSet<(usize, usize)> = HashSet::new();
     let mut cuts: Vec<(usize, f64, P2)> = vec![];
-    for bucket in grid.values() {
+    for c in &cells {
+        let bucket = &grid[c];
         for i in 0..bucket.len() {
             for j in i + 1..bucket.len() {
                 let (a, b) = (bucket[i], bucket[j]);
@@ -562,11 +477,11 @@ pub fn topology(lines: &[Vec<P2>], tol: f64, gap: f64) -> Topology {
     for (s, t, p) in cuts {
         segs[s].cuts.push((t, p));
     }
-    // 4. nodes (points closer than a hair are one), edges (no doubles)
+    // 2. nodes (points closer than a hair are one), edges (no doubles)
     let hair = tol * 1e-3;
     let mut nodes: Vec<P2> = vec![];
     let mut node_grid: HashMap<(i64, i64), usize> = HashMap::new();
-    let mut node_of = |p: P2, nodes: &mut Vec<P2>| -> usize {
+    fn node_of(p: P2, hair: f64, nodes: &mut Vec<P2>, node_grid: &mut HashMap<(i64, i64), usize>) -> usize {
         let (gx, gy) = ((p[0] / hair).round() as i64, (p[1] / hair).round() as i64);
         for dx in -1..=1 {
             for dy in -1..=1 {
@@ -580,23 +495,23 @@ pub fn topology(lines: &[Vec<P2>], tol: f64, gap: f64) -> Topology {
         nodes.push(p);
         node_grid.insert((gx, gy), nodes.len() - 1);
         nodes.len() - 1
-    };
+    }
     let mut edge_set: HashSet<(usize, usize)> = HashSet::new();
     let mut edges: Vec<[usize; 2]> = vec![];
-    let mut add_edge = |a: usize, b: usize, edges: &mut Vec<[usize; 2]>| {
+    fn add_edge(a: usize, b: usize, edges: &mut Vec<[usize; 2]>, edge_set: &mut HashSet<(usize, usize)>) {
         if a != b && edge_set.insert(ekey(a, b)) {
             edges.push([a, b]);
         }
-    };
+    }
     for s in &mut segs {
         s.cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
         let mut pts = vec![s.a];
         pts.extend(s.cuts.iter().map(|c| c.1));
         pts.push(s.b);
         for k in 0..pts.len() - 1 {
-            let a = node_of(pts[k], &mut nodes);
-            let b = node_of(pts[k + 1], &mut nodes);
-            add_edge(a, b, &mut edges);
+            let a = node_of(pts[k], hair, &mut nodes, &mut node_grid);
+            let b = node_of(pts[k + 1], hair, &mut nodes, &mut node_grid);
+            add_edge(a, b, &mut edges, &mut edge_set);
         }
     }
     let degree = |nodes: &[P2], edges: &[[usize; 2]]| {
@@ -607,31 +522,149 @@ pub fn topology(lines: &[Vec<P2>], tol: f64, gap: f64) -> Topology {
         }
         deg
     };
-    // 5. gap bridging: loose ends within the gap joined, nearest first, each once
+    // 3. closing the loose ends. An end is loose when it is the tip of a tail (a chain that ends free). A SHORT tail hanging
+    // off a crossing (at most 1.5 tol) is an overshoot: it is left alone (the next step takes it away), it never reaches for
+    // anything. Every other loose end may be closed, the nearest way first, each end once, and only by a line that crosses
+    // nothing: onto a line near it (within tol; not its own last 3 tol): the line is split there; or to another loose end
+    // (within gap; the two ends of one short line are not joined).
     {
-        let deg = degree(&nodes, &edges);
-        let loose: Vec<usize> = (0..nodes.len()).filter(|&i| deg[i] == 1).collect();
-        let mut pairs = vec![];
-        for i in 0..loose.len() {
-            for j in i + 1..loose.len() {
-                let d = d2(nodes[loose[i]], nodes[loose[j]]);
+        let mut adj: Vec<Vec<usize>> = vec![vec![]; nodes.len()];
+        for e in &edges {
+            adj[e[0]].push(e[1]);
+            adj[e[1]].push(e[0]);
+        }
+        struct End {
+            v: usize,
+            own: HashMap<usize, f64>, // node -> how far along the tail from the tip
+            length: f64,
+            other: Option<usize>,
+        }
+        let mut ends: Vec<End> = vec![];
+        for v in 0..nodes.len() {
+            if adj[v].len() != 1 {
+                continue;
+            }
+            let mut own = HashMap::new();
+            own.insert(v, 0.0);
+            let (mut prev, mut cur) = (v, adj[v][0]);
+            let mut length = d2(nodes[v], nodes[cur]);
+            while adj[cur].len() == 2 {
+                own.insert(cur, length);
+                let next = if adj[cur][0] == prev { adj[cur][1] } else { adj[cur][0] };
+                length += d2(nodes[cur], nodes[next]);
+                prev = cur;
+                cur = next;
+            }
+            let junction = adj[cur].len() > 2;
+            if junction && length <= tol * 1.5 {
+                continue; // an overshoot
+            }
+            own.insert(cur, length);
+            ends.push(End { v, own, length, other: if junction { None } else { Some(cur) } });
+        }
+        // (d, the end, the other end | the edge and the point on it)
+        enum To {
+            End(usize),
+            Edge(usize, P2),
+        }
+        let mut cands: Vec<(f64, usize, To)> = vec![];
+        for e in &ends {
+            let p = nodes[e.v];
+            for f in &ends {
+                if f.v <= e.v {
+                    continue;
+                }
+                if e.other == Some(f.v) && e.length <= tol * 3.0 {
+                    continue; // (the two ends of one short line)
+                }
+                let d = d2(p, nodes[f.v]);
                 if d <= gap {
-                    pairs.push((d, loose[i], loose[j]));
+                    cands.push((d, e.v, To::End(f.v)));
+                }
+            }
+            for (ei, ed) in edges.iter().enumerate() {
+                let (a, b) = (ed[0], ed[1]);
+                if a == e.v || b == e.v {
+                    continue;
+                }
+                // (its own line only farther than 3 tolerances along it: an end is near its own last steps)
+                if let (Some(x), Some(y)) = (e.own.get(&a), e.own.get(&b)) {
+                    if x.min(*y) < tol * 3.0 {
+                        continue;
+                    }
+                }
+                let (_, q, d) = near_on_seg(p, nodes[a], nodes[b]);
+                if d <= tol {
+                    cands.push((d, e.v, To::Edge(ei, q)));
                 }
             }
         }
-        pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let mut used = HashSet::new();
-        for (_, a, b) in pairs {
-            if used.contains(&a) || used.contains(&b) {
+        cands.sort_by(|x, y| x.0.total_cmp(&y.0)); // (stable: equal distances keep their order)
+        // does the segment p q cross an edge (a touch at its own ends does not count)?
+        let crosses = |p: P2, q: P2, skip: &[usize], nodes: &[P2], edges: &[[usize; 2]]| {
+            edges.iter().any(|e| {
+                if skip.contains(&e[0]) || skip.contains(&e[1]) {
+                    return false;
+                }
+                crossing(p, q, nodes[e[0]], nodes[e[1]]).is_some_and(|(t, _, _)| t > 1e-6 && t < 1.0 - 1e-6)
+            })
+        };
+        let mut used: HashSet<usize> = HashSet::new();
+        let mut pieces: HashMap<usize, Vec<usize>> = HashMap::new(); // an edge that was split: the pieces cut off it
+        for (_, a_end, to) in cands {
+            if used.contains(&a_end) {
                 continue;
             }
-            used.insert(a);
-            used.insert(b);
-            add_edge(a, b, &mut edges);
+            match to {
+                To::End(b_end) => {
+                    if used.contains(&b_end) || crosses(nodes[a_end], nodes[b_end], &[a_end, b_end], &nodes, &edges) {
+                        continue;
+                    }
+                    used.insert(a_end);
+                    used.insert(b_end);
+                    add_edge(a_end, b_end, &mut edges, &mut edge_set);
+                }
+                To::Edge(edge, q) => {
+                    // the piece of that edge the point is on now (the edge may have been split by an earlier closing)
+                    let mut all = vec![edge];
+                    let mut i = 0;
+                    while i < all.len() {
+                        if let Some(more) = pieces.get(&all[i]) {
+                            all.extend(more.iter().copied());
+                        }
+                        i += 1;
+                    }
+                    let (mut ei, mut best) = (edge, f64::INFINITY);
+                    for x in all {
+                        let d = near_on_seg(q, nodes[edges[x][0]], nodes[edges[x][1]]).2;
+                        if d < best {
+                            best = d;
+                            ei = x;
+                        }
+                    }
+                    let (a, b) = (edges[ei][0], edges[ei][1]);
+                    if crosses(nodes[a_end], q, &[a_end, a, b], &nodes, &edges) {
+                        continue;
+                    }
+                    let n = node_of(q, hair, &mut nodes, &mut node_grid);
+                    used.insert(a_end);
+                    if n != a && n != b {
+                        // the line is split at the point: a n and n b in the place of a b
+                        edge_set.remove(&ekey(a, b));
+                        edges[ei] = [a, n];
+                        edge_set.insert(ekey(a, n));
+                        let before = edges.len();
+                        add_edge(n, b, &mut edges, &mut edge_set);
+                        if edges.len() > before {
+                            pieces.entry(ei).or_default().push(before);
+                        }
+                    }
+                    add_edge(a_end, n, &mut edges, &mut edge_set);
+                }
+            }
         }
     }
-    // 6. bridges and dangling chains go
+    // 4. bridges and dangling chains go
     let prune = |edges: &mut Vec<[usize; 2]>| loop {
         let deg = degree(&nodes, edges);
         let keep: Vec<[usize; 2]> = edges.iter().copied().filter(|e| deg[e[0]] > 1 && deg[e[1]] > 1).collect();
@@ -1492,5 +1525,109 @@ mod same_as_spider_paint {
         let a = vec![line([0.0, 0.0, 0.0], [0.98, 0.0, 0.0], 10), line([1.0, 0.0, 0.02], [1.0, 0.0, 0.99], 10), line([0.99, 0.0, 1.0], [0.01, 0.0, 1.0], 10), line([0.0, 0.0, 0.98], [0.0, 0.0, 0.03], 10)];
         let q = |s: &[Vec<V3>]| vv_fill(p(), s, [0.5, 0.0, 0.5], 0.05, None, 0.1, Some(0.0), None, None).unwrap().quads;
         assert_eq!((q(&sq), q(&a)), (98, 104)); // (tests/vv.mjs in Spider Paint gives the same)
+    }
+    /// tests/vv.mjs, Test M: what is closed to the eye fills at every size, with straight lines too (768 cells there and here)
+    #[test]
+    fn m_what_is_closed_to_the_eye_fills_at_every_size() {
+        const TOL: f64 = 14.0;
+        let pi = std::f64::consts::PI;
+        let seg = |a: P2, b: P2| -> Vec<P2> {
+            let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / 8.0).round().max(1.0) as usize;
+            (0..=n).map(|k| [a[0] + (b[0] - a[0]) * k as f64 / n as f64, a[1] + (b[1] - a[1]) * k as f64 / n as f64]).collect()
+        };
+        let ring = |s: f64, n: usize, sweep: f64| -> Vec<P2> { (0..n).map(|k| [s / 2.0 + s / 2.0 * (k as f64 / (n - 1) as f64 * sweep).cos(), s / 2.0 + s / 2.0 * (k as f64 / (n - 1) as f64 * sweep).sin()]).collect() };
+        let disc = |s: f64| pi * (s / 2.0) * (s / 2.0);
+        type Shape = (Vec<Vec<P2>>, Vec<(P2, Option<f64>)>);
+        let shape = |name: &str, s: f64| -> Shape {
+            match name {
+                "hash" => {
+                    let o = s * 0.4;
+                    (vec![seg([-o, 0.0], [s + o, 0.0]), seg([-o, s], [s + o, s]), seg([0.0, -o], [0.0, s + o]), seg([s, -o], [s, s + o])], vec![([s / 2.0, s / 2.0], Some(s * s))])
+                }
+                "gapSquare" => {
+                    let g = 6.0;
+                    (vec![seg([g, 0.0], [s - g, 0.0]), seg([s, g], [s, s - g]), seg([s - g, s], [g, s]), seg([0.0, s - g], [0.0, g])], vec![([s / 2.0, s / 2.0], Some(s * s))])
+                }
+                "grid" => {
+                    let o = s * 0.3;
+                    let (mut st, mut cells) = (vec![], vec![]);
+                    for k in 0..4 {
+                        let k = k as f64;
+                        st.push(seg([-o, k * s], [3.0 * s + o, k * s]));
+                        st.push(seg([k * s, -o], [k * s, 3.0 * s + o]));
+                    }
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            cells.push(([(i as f64 + 0.5) * s, (j as f64 + 0.5) * s], Some(s * s)));
+                        }
+                    }
+                    (st, cells)
+                }
+                "quad" => (vec![seg([-0.2 * s, 0.05 * s], [1.1 * s, -0.1 * s]), seg([s, -0.3 * s], [0.9 * s, s]), seg([0.9 * s + 5.0, s + 3.0], [0.02 * s, 0.9 * s]), seg([0.0, s * 1.15], [0.05 * s, -0.1 * s])], vec![([0.5 * s, 0.45 * s], None)]),
+                "circle" => (vec![ring(s, (s.round() as usize).max(70), pi * 2.15)], vec![([s / 2.0, s / 2.0], Some(disc(s)))]),
+                "openCircle" => (vec![ring(s, (s.round() as usize).max(64), pi * 2.0 - 16.0 / s)], vec![([s / 2.0, s / 2.0], Some(disc(s)))]),
+                _ => (vec![ring(s, (s.round() as usize).max(70), pi * 2.15), seg([-s * 0.2, s / 2.0], [s * 1.2, s / 2.0])], vec![([s / 2.0, s * 0.25], Some(disc(s) / 2.0)), ([s / 2.0, s * 0.75], Some(disc(s) / 2.0))]),
+            }
+        };
+        let mut seed: u32 = 7;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as f64 / 4294967296.0
+        };
+        let mut done = 0;
+        let mut tap_all = |name: &str, s: f64, turn: f64, shift: P2, shake: f64, rnd: &mut dyn FnMut() -> f64| {
+            let (c, si) = (turn.cos(), turn.sin());
+            let t = |q: P2| [shift[0] + q[0] * c - q[1] * si, shift[1] + q[0] * si + q[1] * c];
+            let (strokes, cells) = shape(name, s);
+            let lines: Vec<Vec<P2>> = strokes
+                .iter()
+                .map(|l| {
+                    (0..l.len())
+                        .map(|i| {
+                            let q = l[i];
+                            if i == 0 || i == l.len() - 1 {
+                                t(q)
+                            } else {
+                                let dx = (rnd() - 0.5) * shake;
+                                let dy = (rnd() - 0.5) * shake;
+                                t([q[0] + dx, q[1] + dy])
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            let splines: Vec<Vec<P2>> = lines.iter().map(|l| stroke_line(l, TOL)).filter(|l| l.len() > 1).collect();
+            let topo = topology(&splines, TOL, TOL * 2.0);
+            for (at, want) in cells {
+                let r = region_at(&topo, t(at)).unwrap_or_else(|e| panic!("M {name} at {s:.0} px: the cell is not found ({e})"));
+                let a = area2(&r.outer).abs() - r.holes.iter().map(|h| area2(h).abs()).sum::<f64>();
+                let ok = match want {
+                    None => a > 0.5 * s * s && a < 1.3 * s * s,
+                    Some(w) => (a - w).abs() / w < 0.3,
+                };
+                assert!(ok, "M {name} at {s:.0} px: the fill is {:.0} % of the cell", a / want.unwrap_or(s * s) * 100.0);
+                done += 1;
+            }
+        };
+        for name in ["hash", "gapSquare", "grid", "quad", "circle", "openCircle", "cutCircle"] {
+            for s in [20.0, 30.0, 45.0, 70.0, 110.0, 180.0, 300.0, 600.0] {
+                tap_all(name, s, 0.0, [0.0, 0.0], 0.0, &mut rnd);
+            }
+            for _ in 0..40 {
+                let s = 18.0 + rnd() * rnd() * 500.0;
+                let turn = rnd() * pi * 2.0;
+                let sx = rnd() * 900.0 - 450.0;
+                let sy = rnd() * 900.0 - 450.0;
+                tap_all(name, s, turn, [sx, sy], 1.2, &mut rnd);
+            }
+        }
+        assert_eq!(done, 768);
+        // the next piece of a straight line is parallel to it up to rounding: that is no crossing
+        let one = topology(&[stroke_line(&seg([0.0, 51.75], [2.25, -4.5]), TOL)], TOL, TOL * 2.0);
+        assert_eq!(one.faces.iter().filter(|f| f.area > 0.0).count(), 0, "one straight line bounds nothing");
+        // and what is open stays open: a gap wider than the bridge (2 tolerances), a U
+        let open = |strokes: &[Vec<P2>], at: P2| region_at(&topology(&strokes.iter().map(|l| stroke_line(l, TOL)).collect::<Vec<_>>(), TOL, TOL * 2.0), at).is_err();
+        assert!(open(&[seg([0.0, 0.0], [200.0, 0.0]), seg([200.0, 0.0], [200.0, 200.0]), seg([200.0, 200.0], [0.0, 200.0]), seg([0.0, 200.0], [0.0, 40.0])], [100.0, 100.0]), "a 40 px gap stays open");
+        assert!(open(&[seg([0.0, 0.0], [0.0, 200.0]), seg([0.0, 200.0], [200.0, 200.0]), seg([200.0, 200.0], [200.0, 0.0])], [100.0, 100.0]), "a U stays open");
     }
 }
