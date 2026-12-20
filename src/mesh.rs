@@ -119,6 +119,45 @@ impl Mesh {
     }
 
     pub fn from_json(j: &Json) -> Option<Mesh> {
+        Mesh::from_json_in(j, &std::collections::HashMap::new())
+    }
+
+    /// A mesh of a scene file, v1 / v2 ({ positions, faces: [{ v, mat, color }] }) or v3 (spider-paint's src/scene-pack.js:
+    /// { pos: flat, faces: [[i…]], mats, faceMats: runs [material index, count], faceColors: { i: colour | null }, faceExtra });
+    /// `colors`: the palette's colour of each material (a v3 face without a colour of its own gets its material's).
+    pub fn from_json_in(j: &Json, colors: &std::collections::HashMap<String, String>) -> Option<Mesh> {
+        if let Json::Arr(pos) = j.get("pos") {
+            let positions: Vec<V3> = pos.chunks_exact(3).map(|c| [c[0].f(0.0), c[1].f(0.0), c[2].f(0.0)]).collect();
+            if positions.is_empty() {
+                return None;
+            }
+            let n = positions.len() as u32;
+            let mats: Vec<&str> = j.get("mats").arr().iter().map(|m| m.str().unwrap_or("")).collect();
+            let mut mat_of: Vec<i64> = vec![];
+            for run in j.get("faceMats").arr().chunks_exact(2) {
+                let (m, k) = (run[0].f(-1.0) as i64, run[1].f(0.0).max(0.0) as usize);
+                mat_of.extend(std::iter::repeat(m).take(k));
+            }
+            let fc = j.get("faceColors");
+            let fx = j.get("faceExtra");
+            let mut faces = vec![];
+            for (i, f) in j.get("faces").arr().iter().enumerate() {
+                let v: Vec<u32> = f.arr().iter().filter_map(|i| i.num()).map(|i| i as u32).filter(|&i| i < n).collect();
+                if v.len() < 2 {
+                    continue;
+                }
+                let mi = mat_of.get(i).copied().unwrap_or(-1);
+                let mat = if mi >= 0 { mats.get(mi as usize).map(|m| m.to_string()) } else { None };
+                let key = i.to_string();
+                let color = match fc.obj().iter().find(|(k, _)| *k == key) {
+                    Some((_, c)) => c.str().map(String::from), // (null: none)
+                    None => mat.as_ref().and_then(|m| colors.get(m).cloned()),
+                };
+                let extra = fx.get(&key).obj().to_vec();
+                faces.push(Face { v, mat, color, extra });
+            }
+            return Some(Mesh { positions, faces });
+        }
         let positions: Vec<V3> = j.get("positions").arr().iter().filter_map(|p| p.vec3()).collect();
         if positions.is_empty() {
             return None;
@@ -142,6 +181,71 @@ impl Mesh {
             faces.push(face);
         }
         Some(Mesh { positions, faces })
+    }
+
+    /// v3 (as spider-paint writes it): each material once, faces as index lists, the points rounded to about a millionth of
+    /// the mesh's size, only the colours that are not their material's
+    pub fn to_json_packed(&self, colors: &std::collections::HashMap<String, String>) -> Json {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in &self.positions {
+            for &c in p {
+                if c.is_finite() {
+                    lo = lo.min(c);
+                    hi = hi.max(c);
+                }
+            }
+        }
+        let extent = if (hi - lo).is_finite() && hi > lo { hi - lo } else { 1.0 };
+        let d = (6.0 - extent.log10()).ceil().clamp(0.0, 9.0) as i32;
+        let k = 10f64.powi(d);
+        let round = |c: f64| {
+            let r = (c * k).round() / k;
+            if r == 0.0 { 0.0 } else { r }
+        };
+        let pos = Json::Arr(self.positions.iter().flat_map(|p| p.iter().map(|&c| Json::Num(round(c)))).collect());
+        let mut mats: Vec<String> = vec![];
+        let mut runs: Vec<(i64, usize)> = vec![];
+        let mut fc: Vec<(String, Json)> = vec![];
+        let mut fx: Vec<(String, Json)> = vec![];
+        let mut faces = vec![];
+        for (i, f) in self.faces.iter().enumerate() {
+            let mi = match &f.mat {
+                Some(m) => match mats.iter().position(|x| x == m) {
+                    Some(p) => p as i64,
+                    None => {
+                        mats.push(m.clone());
+                        (mats.len() - 1) as i64
+                    }
+                },
+                None => -1,
+            };
+            match runs.last_mut() {
+                Some((m, n)) if *m == mi => *n += 1,
+                _ => runs.push((mi, 1)),
+            }
+            let own = f.mat.as_ref().and_then(|m| colors.get(m));
+            match (&f.color, own) {
+                (None, Some(_)) => fc.push((i.to_string(), Json::Null)),
+                (Some(c), o) if Some(c) != o => fc.push((i.to_string(), Json::str_of(c))),
+                _ => {}
+            }
+            if !f.extra.is_empty() {
+                fx.push((i.to_string(), Json::Obj(f.extra.clone())));
+            }
+            faces.push(Json::Arr(f.v.iter().map(|&i| Json::Num(i as f64)).collect()));
+        }
+        let mut kv = vec![("pos", pos), ("faces", Json::Arr(faces))];
+        if !mats.is_empty() {
+            kv.push(("mats", Json::Arr(mats.iter().map(|m| Json::str_of(m)).collect())));
+        }
+        kv.push(("faceMats", Json::Arr(runs.iter().flat_map(|&(m, n)| [Json::Num(m as f64), Json::Num(n as f64)]).collect())));
+        if !fc.is_empty() {
+            kv.push(("faceColors", Json::Obj(fc)));
+        }
+        if !fx.is_empty() {
+            kv.push(("faceExtra", Json::Obj(fx)));
+        }
+        Json::obj_from(kv)
     }
 
     pub fn to_json(&self) -> Json {

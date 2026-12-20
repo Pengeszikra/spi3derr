@@ -1,4 +1,5 @@
-// A 3Draft scene file: { format: "3draft-scene", version: 1, name, palette: [materials], objects: [{ name, mesh }] }
+// A 3Draft scene file: { format: "3draft-scene", version: 1 / 2 / 3, name, palette: [materials], objects: [{ name, mesh }] }
+// (version 3: its meshes compact, see Mesh::from_json_in; saved as v3)
 // (spider-paint's .3draft / .scene.json). Prototype instances become meshes; a sky (a starship scene: thousands of
 // instances light years apart) is kept as points seen from its start eye, as spider-term draws it.
 use crate::json::{self, Json};
@@ -280,15 +281,17 @@ impl Scene {
         if starship {
             return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow, background, fog, edges, cam, metadata: match s.get("metadata") { m @ Json::Obj(_) => Some(m.clone()), _ => None }, unit: s.get("unit").str().map(String::from), story: None, vv_sketch: match s.get("vvSketch") { j @ Json::Obj(_) => Some(j.clone()), _ => None } });
         }
+        // (a v3 file's faces get their material's colour from the palette)
+        let colors: HashMap<String, String> = palette.iter().map(|m| (m.name.clone(), m.color.clone())).collect();
         let mut protos: HashMap<String, Mesh> = HashMap::new();
         for (k, p) in s.get("prototypes").obj() {
-            if let Some(m) = Mesh::from_json(p.get("lods").at(0)) {
+            if let Some(m) = Mesh::from_json_in(p.get("lods").at(0), &colors) {
                 protos.insert(k.clone(), m);
             }
         }
         let mut objects = vec![];
         for (n, o) in objs.iter().enumerate() {
-            let mut mesh = Mesh::from_json(o.get("mesh"));
+            let mut mesh = Mesh::from_json_in(o.get("mesh"), &colors);
             if mesh.is_none() {
                 if let (Some(p), Some(at)) = (o.get("proto").str().and_then(|p| protos.get(p)), o.get("at").vec3()) {
                     let rot = o.get("rot").arr();
@@ -323,11 +326,12 @@ impl Scene {
             }
         }
         let palette = Json::Arr(self.palette.iter().filter(|m| used.contains(&m.name.as_str())).map(|m| m.to_json()).collect());
+        let colors: HashMap<String, String> = self.palette.iter().map(|m| (m.name.clone(), m.color.clone())).collect();
         let objects = Json::Arr(
             self.objects
                 .iter()
                 .map(|o| {
-                    let mut kv = vec![("name".to_string(), Json::str_of(&o.name)), ("mesh".to_string(), o.mesh.to_json())];
+                    let mut kv = vec![("name".to_string(), Json::str_of(&o.name)), ("mesh".to_string(), o.mesh.to_json_packed(&colors))];
                     kv.extend(o.extra.iter().cloned());
                     Json::Obj(kv)
                 })
@@ -350,7 +354,7 @@ impl Scene {
             }
             view.push(("cam".to_string(), Json::obj_from(kv)));
         }
-        let mut top = vec![("format", Json::str_of("3draft-scene")), ("version", Json::Num(1.0)), ("name", Json::str_of(&self.name)), ("view", Json::Obj(view)), ("palette", palette), ("objects", objects)];
+        let mut top = vec![("format", Json::str_of("3draft-scene")), ("version", Json::Num(3.0)), ("name", Json::str_of(&self.name)), ("view", Json::Obj(view)), ("palette", palette), ("objects", objects)];
         if let Some(u) = &self.unit {
             top.push(("unit", Json::str_of(u)));
         }
@@ -434,6 +438,31 @@ pub(crate) fn load_sky(s: &Json, palette: &[Material]) -> Sky {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_v3_file_reads_and_saves_back_as_v3() {
+        // (testdata/v3-sample.3draft: spider-paint's src/scene-pack.js wrote it)
+        let sc = Scene::load("testdata/v3-sample.3draft").unwrap();
+        assert_eq!(sc.objects.len(), 2);
+        let ball = &sc.objects[0].mesh;
+        assert_eq!(ball.positions.len(), 8);
+        assert_eq!(ball.faces.len(), 6);
+        assert_eq!(ball.faces[0].mat.as_deref(), Some("snow"));
+        assert_eq!(ball.faces[0].color.as_deref(), Some("#f4f6f8"), "the material's colour comes back");
+        assert_eq!(ball.faces[4].mat.as_deref(), Some("rock"));
+        assert_eq!(ball.faces[5].color.as_deref(), Some("#ff0000"), "a colour of its own");
+        assert_eq!(ball.faces[2].v, vec![1, 2, 6, 5]);
+        assert_eq!(sc.objects[1].mesh.faces.len(), 6, "the prototype's copy");
+        assert!((sc.objects[1].mesh.positions[1][0] - 2.5).abs() < 1e-9);
+        // saved: v3 again, the same faces when read back
+        let j = sc.to_json();
+        assert_eq!(j.get("version").num(), Some(3.0));
+        let m = j.get("objects").at(0).get("mesh");
+        assert_eq!(m.get("mats").arr().len(), 2);
+        assert!(m.get("positions").is_null() && !m.get("pos").is_null());
+        let back = Scene::from_json(&json::parse(&json::stringify(&j, true)).unwrap(), "x").unwrap();
+        assert_eq!(back.objects[0].mesh.faces, ball.faces);
+    }
+
     use super::*;
     const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/models/");
     const LIB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/library/");

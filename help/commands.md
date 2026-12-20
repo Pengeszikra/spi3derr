@@ -34,7 +34,7 @@ An empty scene
 
 ### `/w [file]`, `/save`
 
-Save the scene as a 3Draft scene file (the file it came from, else `name.3draft`)
+Save the scene as a 3Draft scene file (the file it came from, else `name.3draft`). It is written as version 3, spider-paint's compact form: every material once per mesh (`mats`, `faceMats` in runs), faces as point-index lists, the points rounded to about a millionth of the mesh's size, only the colours that are not their material's (a file about a third of the old size). Version 1, 2 and 3 files all load
 
 ### `/ls`
 
