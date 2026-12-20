@@ -9,6 +9,7 @@ Deno version, and won the **Black Hole Benchmark** as `spid3err--opus`.
 cargo install spi3derr
 spi3derr                       # the globe
 spi3derr UP-Explorer-deployed  # any scene of the model library, or a .3draft file
+spi3derr --pack models/ --to packed/   # v1 / v2 .3draft files rewritten in the compact v3 form (in place without --to)
 ```
 
 **?** is the help, **Enter** finds an object or runs a `/command`, **Ctrl+C** quits.

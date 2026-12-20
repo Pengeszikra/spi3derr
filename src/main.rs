@@ -4,11 +4,12 @@
 //   spi3derr [scene] [--once] [--cols N --rows N] [--store DIR | --no-store]
 //   spi3derr --md file.md [more.md …] [--width N] [--plain] [--no-images]
 //   spi3derr --mcp [scene]   (the MCP server on stdio: see mcp.rs)
+//   spi3derr --pack FILE.3draft | DIR … [--to DIR]   (v1 / v2 scene files rewritten in the compact v3 form: see pack.rs)
 //
 // scene: a built-in model (globe, stars), a scene of the model library 3draft-models (bridge, lark-4, UP-Explorer-deployed…,
 // fetched with curl and kept), or a .3draft / .scene.json file. Default: globe.
 // --once (or a pipe): one frame printed, then out. ? in the program: the help.
-use spi3derr::{app, mcp, mdprint, store, term, view};
+use spi3derr::{app, mcp, mdprint, pack, store, term, view};
 
 use std::io::{IsTerminal, Write};
 use std::sync::mpsc::RecvTimeoutError;
@@ -16,6 +17,9 @@ use std::time::{Duration, Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--pack") {
+        std::process::exit(pack::run(&args));
+    }
     if args.iter().any(|a| a == "--md" || a == "-md") {
         std::process::exit(mdprint::run(&args));
     }
@@ -76,6 +80,7 @@ const USAGE: &str = "spi3derr: spider-paint in a terminal (Rust, no dependencies
   spi3derr [scene] [--store DIR | --no-store]     the program (? inside: the help)
   spi3derr [scene] --once [--cols N --rows N]     one frame printed
   spi3derr --md file.md [more…] [--width N] [--plain] [--no-images]   markdown in colour
+  spi3derr --pack FILE.3draft | DIR … [--to DIR]   v1 / v2 scene files rewritten in the compact v3 form (in place, or into DIR)
   spi3derr --mcp [scene]                         the MCP server on stdio, for an AI (Copilot, Claude, Codex…): it steers
                                                  the running spi3derr (127.0.0.1:7373, SPI3DERR_MCP_PORT), or a scene of its own
 

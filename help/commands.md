@@ -163,3 +163,5 @@ Quit (Ctrl+C too)
 ## Built-in scenes
 
 globe · stars (built in) · and every scene of [3draft-models](https://github.com/Pengeszikra/3draft-models): bridge · human · betterman · lark-4 · UP-Explorer-deployed · … (`/l` lists them)
+
+**From the command line:** `spi3derr --pack FILE.3draft | DIR … [--to DIR]` rewrites v1 / v2 scene files in the compact v3 form without opening them: in place, or into DIR with `--to`; a folder means every `.3draft` and `.scene.json` in it. Only the meshes change (prototypes stay prototypes, nothing it does not know is dropped); a story, a game or a v3 file is left alone. Each line says the size before and after (the model library: 101 MB -> 49 MB).
