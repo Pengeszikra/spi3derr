@@ -3,7 +3,7 @@
 // halves (the cut gets a face of the current material), an open surface is only cut through. The smaller side goes, the
 // bigger side stays. The katana itself is no part of the scene: it is drawn as lines over the picture.
 use crate::math::*;
-use crate::mesh::{Face, Mesh};
+use crate::mesh::{EdgeEl, Face, PointEl, Mesh};
 use std::collections::HashMap;
 
 /// A katana `l` long lying with its edge on the surface at `f` (its foot: the cut's point), `n` up from the surface, `u`
@@ -133,22 +133,27 @@ fn ear_clip(p: &[(f64, f64)]) -> Vec<[usize; 3]> {
 }
 
 /// One side of a cut, compacted (the points nothing uses dropped).
-fn compact(pos: &[V3], faces: Vec<Face>) -> Mesh {
+fn compact(pos: &[V3], faces: Vec<Face>, edges: Vec<EdgeEl>, points: Vec<PointEl>) -> Mesh {
     let mut map: HashMap<u32, u32> = HashMap::new();
     let mut positions = vec![];
+    let mut to = |i: u32| {
+        *map.entry(i).or_insert_with(|| {
+            positions.push(pos[i as usize]);
+            (positions.len() - 1) as u32
+        })
+    };
     let faces = faces
         .into_iter()
         .map(|mut f| {
             for i in &mut f.v {
-                *i = *map.entry(*i).or_insert_with(|| {
-                    positions.push(pos[*i as usize]);
-                    (positions.len() - 1) as u32
-                });
+                *i = to(*i);
             }
             f
         })
         .collect();
-    Mesh { positions, faces }
+    let edges = edges.into_iter().map(|e| EdgeEl { v: e.v.map(&mut to), c: e.c.map(|c| c.map(&mut to)), ..e }).collect();
+    let points = points.into_iter().map(|p| PointEl { v: to(p.v), ..p }).collect();
+    Mesh { positions, faces, edges, points, extra: vec![] }
 }
 
 /// The cut face of one side: the side's open rim (all on the plane) chained into loops, holes bridged into the loop round
@@ -299,13 +304,31 @@ pub fn cut(m: &Mesh, at: V3, n: V3, style: &Face) -> Result<(Mesh, Mesh), String
             back.push(Face { v: bp, ..f.clone() });
         }
     }
+    // the rods, sharp lines and balls: each on its side, a line across the blade in two (a curve there goes straight)
+    let (mut fe, mut be) = (vec![], vec![]);
+    for e in &m.edges {
+        let [i, j] = e.v;
+        let (di, dj) = (d[i as usize], d[j as usize]);
+        if (di > eps && dj < -eps) || (di < -eps && dj > eps) {
+            let x = at_cut(&mut pos, i, j);
+            let half = |i: u32| EdgeEl { v: [i, x], c: None, ..e.clone() };
+            let (a, b) = if di > 0.0 { (i, j) } else { (j, i) };
+            fe.push(half(a));
+            be.push(half(b));
+        } else if di >= -eps && dj >= -eps {
+            fe.push(e.clone());
+        } else {
+            be.push(e.clone());
+        }
+    }
+    let (fp, bp): (Vec<PointEl>, Vec<PointEl>) = m.points.iter().cloned().partition(|p| d[p.v as usize] >= -eps);
     if solid {
         let cf = caps(&pos, &front, n, mul(n, -1.0), style);
         let cb = caps(&pos, &back, n, n, style);
         front.extend(cf);
         back.extend(cb);
     }
-    Ok((compact(&pos, front), compact(&pos, back)))
+    Ok((compact(&pos, front, fe, fp), compact(&pos, back, be, bp)))
 }
 
 // ---- the blade in the workshop
@@ -338,10 +361,10 @@ impl App {
         if o < 0 || f < 0 {
             return None;
         }
-        let ob = self.scene.objects.get(o as usize)?;
-        let face = ob.mesh.faces.get(f as usize)?;
+        let ob = self.scene.objects.get(o as usize)?.shown();
+        let face = ob.faces.get(f as usize)?;
         let mut n = [0.0; 3];
-        let p = ob.mesh.face_points(face);
+        let p = ob.face_points(face);
         for k in 0..p.len() {
             let (a, c) = (p[k], p[(k + 1) % p.len()]);
             n[0] += (a[1] - c[1]) * (a[2] + c[2]);
@@ -359,7 +382,7 @@ impl App {
         }
         let u = rotate_about(norm(u), [0.0; 3], n, b.turn);
         let dist = len(sub(at, self.cam.eye));
-        let l = (ob.mesh.bounds().radius * 1.6).min(dist * 0.6).max(0.05 * self.unit.max(1e-3));
+        let l = (ob.bounds().radius * 1.6).min(dist * 0.6).max(0.05 * self.unit.max(1e-3));
         Some(Pose { at, n, u, l, obj: o as usize })
     }
 

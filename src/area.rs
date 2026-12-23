@@ -703,7 +703,7 @@ struct Part {
 
 impl Part {
     fn new() -> Part {
-        Part { m: Mesh { positions: vec![], faces: vec![] }, at: Default::default() }
+        Part { m: Mesh::default(), at: Default::default() }
     }
     fn pt(&mut self, p: V3) -> u32 {
         let k = ((p[0] * 1000.0).round().to_bits(), (p[1] * 1000.0).round().to_bits(), (p[2] * 1000.0).round().to_bits());

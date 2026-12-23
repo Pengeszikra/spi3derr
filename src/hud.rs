@@ -92,10 +92,10 @@ pub fn layout(pw: usize, ph: usize, mats: usize) -> Layout {
     let step = 6.6;
     let room = sticks[1].cx - sticks[1].r - (sticks[0].cx + sticks[0].r);
     let (mid, base) = if room >= 4.0 * step + 1.0 { ((sticks[0].cx + sticks[1].cx) / 2.0, yb - 1.0) } else { (w / 2.0, sy - rs / 2.0 - 2.0) };
-    // the top row (from Spider-Diorama): gg (the gizmo), c+D (Ctrl+D; "alt" while the gizmo is on), YY (the blade), . (fill,
+    // the top row (from Spider-Diorama): G (the gizmo), c+D (Ctrl+D; "alt" while the gizmo is on), YY (the blade), . (fill,
     // cut, stand)
     let rows: [[(&'static str, Key, f64); 4]; 3] = [
-        [("gg", Key::Char('g'), 0.2), ("c+D", Key::Ctrl('d'), -0.2), ("YY", Key::Char('y'), 0.2), (".", Key::Char('.'), 0.5)],
+        [("G", Key::Char('g'), 0.2), ("c+D", Key::Ctrl('d'), -0.2), ("YY", Key::Char('y'), 0.2), (".", Key::Char('.'), 0.5)],
         [("U", Key::Char('u'), 0.3), ("Q", Key::Char('q'), -0.3), ("t", Key::Char('t'), 0.3), ("tab", Key::Tab, 0.6)],
         [("esc", Key::Esc, 0.4), ("V", Key::Char('v'), -0.2), ("0", Key::Char('0'), 0.4), ("spc", Key::Char(' '), 0.7)],
     ];
@@ -393,11 +393,11 @@ impl App {
         if let Some(k) = l.keys.iter().find(|k| k.ring.has(px, py)) {
             self.hud.grab = Some(Grab::Press);
             match k.label {
-                // gg: the gizmo on the model under the cross (again: off)
-                "gg" => match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()) {
+                // G: the gizmo on the model under the cross (again: off)
+                "G" => match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()) {
                     Some(i) if self.gg.as_ref().is_some_and(|g| g.objs.contains(&i)) => self.gg_off(),
                     Some(i) => self.gg_on(i),
-                    None => self.note("gg: put the cross on a model"),
+                    None => self.note("G: put the cross on a model"),
                 },
                 // c+D: Ctrl+D; with the gizmo on, alt: the next drag of an arrow or the dot drags a copy
                 "c+D" if self.gg.is_some() => {

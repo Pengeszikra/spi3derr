@@ -62,17 +62,23 @@ licence. MCP: `search_assets`, `import_asset`.
 **A real place as a model.** `/area Pomáz 2km` (or a latitude and longitude, or a box; `res 1` … `6` for a coarser or finer terrain, 2 the default; where nothing is mapped, the terrain alone): the terrain from the Copernicus
 DEM, the roads and the buildings from OpenStreetMap, without AI, the same every time. The metadata names the sources.
 
-**Drive, walk, fog, sky.** `/drive-car` (arrows, Space, Esc; with the HUD a steering wheel), `/stand` or `. .` (stand on
+**Drive, walk, fog, sky.** `/drive-car` (arrows, Space, Esc; with the HUD a steering wheel), `/walk` or `. .` (stand on
 the surface and walk on it, W S A D, Esc), `/fog 2k`, `/bg dusk`.
 
 **Real groups.** Ctrl+G (`/group name`) makes one object of what is selected: a click, Tab, G R S, the gizmo, Ctrl+D,
 Shift+X, the store and the AI all take the whole group; groups nest, **Q** goes into one, Esc comes back out. One thin
 purple box marks all that is selected.
 
-**Two gizmos.** `\` (ű) switches between the gizmo standing on the surface and a **free** one: six arrows along the
+**Walls, rods, smooth surfaces, words.** A material can make more of a simple mesh: **`/thick 2cm`** walls of its faces,
+rods of its lines and balls of its points, **`/frame`** beams along the edges, **`/organic`** one melted body,
+**`/curve`** a smooth surface; `/mat none` (∅) leaves a face out, a window in a wall. Q goes on editing the simple mesh, `/bake`
+makes plain faces of what is seen. **N N** (`/text words`) puts down solid letters. The files are Spider Paint's, which has the
+same.
+
+**Two gizmos.** (G: the gizmo; G G: the free move.) `\` (ű) switches between the gizmo standing on the surface and a **free** one: six arrows along the
 model's own axes (or the world's), **g** move, **'** (á) turn + size, x y z keep an axis, [+] a copy.
 
-**From Spider-Diorama.** The **gg gizmo** (G G): the ring turns a model round its up, the arrows move it along the
+**From Spider-Diorama.** The **gizmo** (G): the ring turns a model round its up, the arrows move it along the
 surface (the foot following it), the dot slides it, ▲ ▼ size it, the top arrows lean it; Alt + drag and Ctrl+D copy it.
 The **blade** (Y Y): a katana on the surface under the cross, `.` cuts the model along its plane (closed halves, the
 smaller one goes). **Bevel** (Ctrl+B in the edit mode, with Spider Paint's fixes for concave corners, flat lines and mixed

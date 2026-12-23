@@ -21,10 +21,6 @@ groups in it) are handled one by one, a yellow frame of ticks shows the group yo
 it; **Esc** (`/leave`) comes back out, a level at a time. `/ungroup` takes the group under the cross apart by one level,
 `/groups` lists the tree. In the file a member's `group` is the path, outermost first (`room/table`)
 
-### G
-
-**Move** the selection (or the object under the cross): it follows the pointer; **X Y Z** lock an axis; type metres; the arrows nudge it; a click or Enter keeps it, Esc takes it back
-
 ### R
 
 **Turn** the selection (see [Turning things](rotate.md))
@@ -39,7 +35,11 @@ Turn the selection (or the object under the cross) 15° round the vertical axis,
 
 ### G G
 
-The gg gizmo (two quick G) on the model under the cross; again: off. It sits on the model's foot, where it stands on the
+**Move** the selection (or the object under the cross) freely: it follows the pointer; **X Y Z** lock an axis; type metres; the arrows nudge it; a click or Enter keeps it, Esc takes it back
+
+### G
+
+The **gizmo** on the model under the cross, or on all that is selected; again: off (a second G at once is the free move, G G). It sits on the model's foot, where it stands on the
 surface below it (its up the surface's up there). The **ring** round the foot: drag along it to turn the model round the
 up (15° steps). The four **arrows**: drag to move along that line, the foot following the surface under it (up and down
 a slope, onto a step). The **dot** in the middle: drag to slide the model over the surface under the pointer (the up
@@ -54,7 +54,7 @@ in zen, not on a narrow picture); the gizmo itself shows in zen too
 ### \\ (ű)
 
 The **free gizmo**: `\` (ű on a Hungarian keyboard) switches between the standing gizmo and the free one, with a gizmo on
-or off (G G puts on the one chosen last; `/gg free`, `/gg stand`). The free one does not stick to a surface: it sits in
+or off (G puts on the one chosen last; `/gg free`, `/gg stand`). The free one does not stick to a surface: it sits in
 the model's middle with **six arrows** along the model's own axes (x red, y green, z blue). **Move** (**g**): an arrow
 moves the model along its line, the dot in the plane of the picture. **Turn + size** (**'**, á on a Hungarian keyboard):
 the rings turn it round an axis (15° steps), an arrow's bar sizes it along that line, the dot sizes it evenly. Under the
@@ -90,6 +90,10 @@ The material palette (a panel on the right)
 
 Pick the material under the cross
 
+### N N
+
+**Text**: the box opens with `/text `; type the words, Enter puts them where you look (see [below](#text))
+
 ### Ctrl+click
 
 Paint the face under the pointer with the current material; Ctrl+Shift+click paints the whole object
@@ -112,6 +116,30 @@ Shift+R and Shift+S always fly.
 ## The palette
 
 **P** opens it: ↑ ↓ choose a material (the one M, Q's new cube and Ctrl+click use), Tab chooses one of its values
-(metal, rough, alpha, emit, soft) and ← → change it (Shift: five steps). Enter paints the face under the cross. Glass
+(metal, rough, alpha, emit, soft, thick, curve) and ← → change it (Shift: five steps). Enter paints the face under the cross (in Q: what is picked). Glass
 and other materials with alpha below 1 are drawn see-through, emit makes a face glow. `/mat name #rrggbb` makes a new
 material or recolours one.
+
+## Walls, rods, frames, smooth surfaces
+
+A material can say more than a colour: what is **made** of the faces, lines and points it is on. The model's own simple
+mesh stays what you edit (Q) and what the file keeps; the picture shows what the material makes of it, at once.
+
+- **`/thick 2cm`** (`3mm`, `0.5`, `off`): **faces** become walls that thick (inward in a closed body), **lines** round
+  rods and **points** balls of that radius. Lines and points get a material in Q (**,**).
+- **`/frame`**: faces become a frame of beams along their edges: a scaffold, a window, a lamp.
+- **`/organic 0.6`**: rods and balls melt together into one smooth body (0 … 1: how far): a branch, a hand, a creature.
+- **`/curve 1`** (0 … 1): the faces are the cage of a **smooth surface**; `/curve res 16` makes it finer. A line made
+  sharp in Q (**`** or **í**) stays an edge in it.
+- **`/mat none`** chooses **∅**: what is painted with it is not there. A wall's front face painted ∅ is a doorway;
+  Q still shows and picks it, so it can be painted back.
+- **`/bake`** turns what is seen into plain faces, for editing them one by one (`/bake all`: every object).
+
+All of these act on the chosen material (P, I), so on everything made of it, and U takes them back. They are the same
+keys in the file as Spider Paint's: a scene looks the same in both.
+
+## Text
+
+**N N** or **`/text words`**: solid letters (A-Z 0-9 . , : ! ? - _ + / ' and ÁÉÍÓÖŐÚÜŰ; small letters become capitals) of
+the current material: on the face under the cross (on a floor they read away from you), over empty space in front of the
+camera. `\n` starts a new line. In Q on a text `/text other words` changes it in place.

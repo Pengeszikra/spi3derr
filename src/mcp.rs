@@ -9,7 +9,7 @@
 use crate::app::{load_scene, App, Line};
 use crate::json::{self, Json};
 use crate::math::*;
-use crate::mesh::{Face, Mesh};
+use crate::mesh::{EdgeEl, Face, Mesh, PointEl};
 use crate::render::{self, Camera, Image};
 use crate::scene::{rgb_hex, Object};
 use std::io::{BufRead, BufReader, Write};
@@ -77,6 +77,7 @@ pub fn answer(a: &mut App, line: &str, live: bool) -> String {
     // (the person may be typing in the Enter box: a note must not take it away)
     let before = std::mem::replace(&mut a.line, Line::Idle);
     let r = call(a, &name, args);
+    a.derive();
     let note = match &a.line {
         Line::Note { text, .. } => Some(text.clone()),
         _ => None,
@@ -129,7 +130,89 @@ fn find_all(a: &App, name: &str) -> Result<Vec<usize>, String> {
     if g.is_empty() { Err(format!("no object or group called {name:?} (state lists them)")) } else { Ok(g) }
 }
 
+/// A material by its name: what the call says of it changes, a new one is made.
+fn material(a: &mut App, args: &Json) -> Result<Vec<Json>, String> {
+    let name = args.get("name").str().map(str::trim).filter(|n| !n.is_empty() && *n != crate::thick::NONE).ok_or("name: the material's")?;
+    let color = color_arg(args.get("color"))?;
+    let mut m = a.scene.material(name).cloned().unwrap_or_else(|| crate::scene::Material::new(name, "#c8c8c8", 0.0, 0.7, 1.0, 0.0));
+    let num = |k: &str, lo: f64, hi: f64, v: &mut f64| -> Result<(), String> {
+        match args.get(k) {
+            Json::Null => Ok(()),
+            Json::Num(n) if (lo..=hi).contains(n) => {
+                *v = *n;
+                Ok(())
+            }
+            _ => Err(format!("{k}: a number {lo} … {hi}")),
+        }
+    };
+    num("metal", 0.0, 1.0, &mut m.metal)?;
+    num("rough", 0.0, 1.0, &mut m.rough)?;
+    num("alpha", 0.0, 1.0, &mut m.alpha)?;
+    num("emit", 0.0, 5.0, &mut m.emit)?;
+    num("soft", 0.0, 1.0, &mut m.soft)?;
+    num("blend", 0.0, 1.0, &mut m.blend)?;
+    num("curve", 0.0, 1.0, &mut m.curve)?;
+    num("curve_res", 2.0, 64.0, &mut m.curve_res)?;
+    match args.get("thick") {
+        Json::Null => {}
+        Json::Num(n) if *n >= 0.0 && n.is_finite() => m.thick = *n,
+        Json::Str(t) => m.thick = crate::thick::parse_length(t).ok_or("thick: metres, or a length like 2cm (0: none)")?,
+        _ => return Err("thick: metres, or a length like 2cm (0: none)".into()),
+    }
+    m.frame = args.get("frame").bool().unwrap_or(m.frame);
+    m.organic = args.get("organic").bool().unwrap_or(m.organic);
+    if (m.frame || m.organic) && m.thick <= 0.0 {
+        return Err("frame and organic need a thick (metres)".into());
+    }
+    if let Some(c) = &color {
+        m.color = c.clone();
+    }
+    a.push_undo();
+    if let Some(c) = &color {
+        // (what is made of it carries its colour as a fallback)
+        for f in a.scene.objects.iter_mut().flat_map(|o| o.mesh.faces.iter_mut()).filter(|f| f.mat.as_deref() == Some(name)) {
+            f.color = Some(c.clone());
+        }
+    }
+    let shape = m.shape_text();
+    match a.scene.palette.iter_mut().find(|p| p.name == name) {
+        Some(p) => *p = m,
+        None => a.scene.palette.push(m),
+    }
+    Ok(vec![text(&format!("material {name}: {}", if shape.is_empty() { "plain faces".into() } else { shape }))])
+}
+
+/// [{v, mat, color, crease}…] as a mesh's edges or points (their materials known, their points there).
+fn elements(a: &App, args: &Json, key: &str, n: usize) -> Result<Vec<(Vec<u32>, Option<String>, Option<String>, bool)>, String> {
+    let two = key == "edges";
+    let bad = || format!("{key}: {}, the indices below {n}", if two { "[{\"v\":[i,j],\"mat\":name}…]" } else { "[{\"v\":i,\"mat\":name}…]" });
+    let mut out = vec![];
+    for e in args.get(key).arr() {
+        let v: Vec<u32> = match e.get("v") {
+            Json::Num(i) => vec![*i as u32],
+            j => j.arr().iter().filter_map(|i| i.num()).map(|i| i as u32).collect(),
+        };
+        if v.len() != if two { 2 } else { 1 } || v.iter().any(|&i| i as usize >= n) || (two && v[0] == v[1]) {
+            return Err(bad());
+        }
+        let mat = e.get("mat").str();
+        check_mat(a, mat)?;
+        let crease = two && e.get("crease").bool().unwrap_or(false);
+        if mat.is_none() && !crease {
+            return Err(bad());
+        }
+        out.push((v, mat.map(String::from), color_arg(e.get("color"))?, crease));
+    }
+    Ok(out)
+}
+
 fn paint(mesh: &mut Mesh, mat: Option<&str>, color: Option<&str>) {
+    // (the rods and balls too, a sharp line without a material stays that)
+    let els = mesh.edges.iter_mut().filter(|e| e.mat.is_some()).map(|e| (&mut e.mat, &mut e.color)).chain(mesh.points.iter_mut().map(|p| (&mut p.mat, &mut p.color)));
+    for (m, c) in els.filter(|_| mat.is_some() || color.is_some()) {
+        *m = mat.map(String::from);
+        *c = color.map(String::from).or_else(|| c.take());
+    }
     for f in &mut mesh.faces {
         if mat.is_some() || color.is_some() {
             f.mat = mat.map(String::from);
@@ -140,7 +223,7 @@ fn paint(mesh: &mut Mesh, mat: Option<&str>, color: Option<&str>) {
 
 fn check_mat(a: &App, mat: Option<&str>) -> Result<(), String> {
     match mat {
-        Some(m) if a.scene.material(m).is_none() => Err(format!("no material {m:?}: {}", a.scene.palette.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "))),
+        Some(m) if m != crate::thick::NONE && a.scene.material(m).is_none() => Err(format!("no material {m:?}: {}", a.scene.palette.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "))),
         _ => Ok(()),
     }
 }
@@ -191,16 +274,58 @@ fn call(a: &mut App, name: &str, args: &Json) -> Result<Vec<Json>, String> {
             let mut faces = vec![];
             for f in args.get("faces").arr() {
                 let (v, fc) = if f.arr().is_empty() { (f.get("v"), color_arg(f.get("color"))?) } else { (f, None) };
+                let own = f.get("mat").str();
+                check_mat(a, own)?;
                 let v: Vec<u32> = v.arr().iter().map(|i| i.num().map(|n| n as u32)).collect::<Option<_>>().ok_or("faces: [[i, j, k…]…] or [{v, color}…]")?;
                 if v.len() < 3 || v.iter().any(|&i| i as usize >= positions.len()) {
                     return Err(format!("a face needs 3+ indices below {}", positions.len()));
                 }
-                faces.push(Face { v, mat: mat.map(String::from), color: Some(fc.unwrap_or_else(|| color.clone())), extra: vec![] });
+                faces.push(Face { v, mat: own.or(mat).map(String::from), color: Some(fc.unwrap_or_else(|| color.clone())), extra: vec![] });
             }
-            if faces.is_empty() {
-                return Err("faces: [[i, j, k…]…] (counter-clockwise seen from outside)".into());
+            let edges: Vec<_> = elements(a, args, "edges", positions.len())?.into_iter().map(|(v, mat, color, crease)| EdgeEl { v: [v[0], v[1]], mat, color, crease, ..Default::default() }).collect();
+            let points: Vec<_> = elements(a, args, "points", positions.len())?.into_iter().map(|(v, mat, color, _)| PointEl { v: v[0], mat, color, ..Default::default() }).collect();
+            if faces.is_empty() && edges.is_empty() && points.is_empty() {
+                return Err("faces: [[i, j, k…]…] (counter-clockwise seen from outside), or edges / points with a thick material".into());
             }
-            add(a, s("name").unwrap_or("mesh"), Mesh { positions, faces })
+            add(a, s("name").unwrap_or("mesh"), Mesh { positions, faces, edges, points, extra: vec![] })
+        }
+        "material" => material(a, args),
+        "add_text" => {
+            let words = s("text").map(str::trim).filter(|t| !t.is_empty()).ok_or("text: the words (\\n: a new line)")?;
+            let mat = s("mat");
+            check_mat(a, mat)?;
+            let color = color_arg(args.get("color"))?.or_else(|| mat.and_then(|m| a.scene.material(m)).map(|m| m.color.clone())).unwrap_or_else(|| "#c8c8c8".into());
+            let height = args.get("height").f(1.0);
+            if !(height > 0.0 && height.is_finite()) {
+                return Err("height: the letters' height in metres".into());
+            }
+            // facing +z, turned as transform's rotate_y; lying: on the ground, read from +z
+            let (sn, cs) = (args.get("rotate_y").f(0.0) * DEG).sin_cos();
+            let (right, out) = ([cs, 0.0, sn], [-sn, 0.0, cs]);
+            let up = [0.0, 1.0, 0.0];
+            let (up, normal) = if args.get("lying").bool().unwrap_or(false) { (mul(out, -1.0), up) } else { (up, out) };
+            let f = crate::text::Frame { origin: v3(args.get("at")).unwrap_or([0.0, height / 2.0, 0.0]), right, up, normal, height };
+            let mut o = crate::words::text_object(&a.scene, words, &f, mat.unwrap_or(""), &color).ok_or("no letter of that is known: A-Z 0-9 . , : ! ? - _ + / ' ÁÉÍÓÖŐÚÜŰ")?;
+            if mat.is_none() {
+                o.mesh.faces.iter_mut().for_each(|f| f.mat = None);
+            }
+            let name = s("name").map(String::from).unwrap_or_else(|| o.name.clone());
+            let extra = std::mem::take(&mut o.extra);
+            let r = add(a, &name, o.mesh)?;
+            a.scene.objects.last_mut().unwrap().extra = extra;
+            Ok(r)
+        }
+        "rename" => {
+            let (name, to) = (s("name").ok_or("name")?, s("to").map(str::trim).filter(|t| !t.is_empty()).ok_or("to: the new name")?);
+            let got = a.rename(name, to)?;
+            Ok(vec![text(&format!("{name} is {got} now"))])
+        }
+        "bake" => {
+            let name = s("name").ok_or("name")?;
+            let objs = find_all(a, name)?;
+            a.push_undo();
+            let n = a.scene.bake(&objs);
+            Ok(vec![text(&if n == 0 { format!("{name}: plain faces already") } else { format!("{name}: baked, {} faces", objs.iter().map(|&i| a.scene.objects[i].mesh.faces.len()).sum::<usize>()) })])
         }
         "transform" => {
             let name = s("name").ok_or("name")?;
@@ -454,8 +579,9 @@ fn call(a: &mut App, name: &str, args: &Json) -> Result<Vec<Json>, String> {
 fn add(a: &mut App, name: &str, m: Mesh) -> Result<Vec<Json>, String> {
     a.push_undo();
     let n = if a.scene.objects.iter().any(|o| o.name == name) { a.scene.fresh_name(name) } else { name.to_string() };
-    let b = m.bounds();
     a.scene.objects.push(Object::new(&n, m));
+    a.derive();
+    let b = a.scene.objects.last().unwrap().shown().bounds();
     Ok(vec![text(&format!("added {n}: centre {:?}, size {:?}", round3(b.center), round3(b.size())))])
 }
 
@@ -542,10 +668,14 @@ fn state(a: &App) -> Json {
         .iter()
         .take(300)
         .map(|o| {
-            let ob = o.mesh.bounds();
+            let ob = o.shown().bounds();
             let mut v = vec![("name", Json::str_of(&o.name)), ("faces", Json::Num(o.mesh.faces.len() as f64)), ("center", Json::nums(&round3(ob.center))), ("size", Json::nums(&round3(ob.size())))];
             if !o.group().is_empty() {
                 v.push(("group", Json::str_of(o.group())));
+            }
+            if !o.mesh.edges.is_empty() || !o.mesh.points.is_empty() {
+                v.push(("edges", Json::Num(o.mesh.edges.len() as f64)));
+                v.push(("points", Json::Num(o.mesh.points.len() as f64)));
             }
             Json::obj_from(v)
         })
@@ -557,7 +687,7 @@ fn state(a: &App) -> Json {
         ("bounds", Json::obj_from(vec![("min", Json::nums(&round3(b.min))), ("max", Json::nums(&round3(b.max)))])),
         ("camera", camera(a)),
         ("view", view_of(a)),
-        ("materials", Json::Arr(a.scene.palette.iter().map(|m| Json::str_of(&m.name)).collect())),
+        ("materials", Json::Arr(a.scene.palette.iter().map(|m| Json::Str(if m.derives() { format!("{} ({})", m.name, m.shape_text()) } else { m.name.clone() })).collect())),
         ("busy", Json::Bool(a.busy())),
     ];
     if let Some(c) = &a.car {
@@ -583,7 +713,7 @@ pub fn picture(a: &App, w: usize, h: usize) -> Vec<u8> {
 
 // ---- the stdio server
 
-const INSTRUCTIONS: &str = "spi3derr: a 3D scene in the person's terminal (1 unit = 1 metre, y is up, the ground is y = 0; faces are listed counter-clockwise seen from outside, flat colours or palette materials, no textures). When spi3derr is running in a terminal the tools change what the person sees at once; otherwise they work on a scene in memory: save it, and the person opens it with /l file. Start with state; build with add_box / add_mesh, make one object of the parts of a thing with group (its name then works wherever an object's does), place every repeat of a thing with instance (never model it again), shape with transform, recolor, remove; look with render (a PNG) and camera; set the air with air (background, fog, light); free models (furniture, trees, buildings, vehicles, molecules) with search_assets then import_asset; anything else the program does is a slash command through command (/l bridge, /fit, /view top, /drive-car, /fog 2k, /bg dusk, /w file, /help word).";
+const INSTRUCTIONS: &str = "spi3derr: a 3D scene in the person's terminal (1 unit = 1 metre, y is up, the ground is y = 0; faces are listed counter-clockwise seen from outside, flat colours or palette materials, no textures). When spi3derr is running in a terminal the tools change what the person sees at once; otherwise they work on a scene in memory: save it, and the person opens it with /l file. Start with state; build with add_box / add_mesh, make one object of the parts of a thing with group (its name then works wherever an object's does), place every repeat of a thing with instance (never model it again), shape with transform, recolor, remove; the material tool makes walls, frames, rods, melted organic bodies and smooth curved surfaces of simple faces, edges and points (thick, frame, organic, curve), add_text puts down words; look with render (a PNG) and camera; set the air with air (background, fog, light); free models (furniture, trees, buildings, vehicles, molecules) with search_assets then import_asset; anything else the program does is a slash command through command (/l bridge, /fit, /view top, /drive-car, /fog 2k, /bg dusk, /w file, /help word).";
 
 fn tool(name: &str, desc: &str, props: &str, required: &[&str]) -> Json {
     let props = json::parse(props).unwrap_or(Json::Obj(vec![]));
@@ -600,7 +730,11 @@ pub fn tools() -> Json {
         tool("state", "What is in the scene: its objects (name, faces, centre, size), bounds, the camera, the view (light, fog, background), the materials, the car when driving.", "{}", &[]),
         tool("command", "Run any spi3derr slash command, as the person would type it after Enter: /l name (a scene of the model library or a file), /merge, /new, /fit, /view front|top|iso, /mat, /fov, /outline, /drive-car, /fog 2k, /bg dusk, /w file, /help word; /import chair (a list of free models: better through search_assets + import_asset) · /area 47.6475 19.002 3km or /area Pomáz 2km res 4 makes a real place into a model (terrain, roads, buildings from OpenStreetMap and Copernicus DEM; res 1 … 6 the terrain's detail, the higher the finer, 2 the default; where nothing is mapped, the terrain alone; it takes a while: call state until busy is false). Answers with what the program said.", r#"{"text":{"type":"string","description":"e.g. /l bridge"}}"#, &["text"]),
         tool("add_box", "Add a box (metres). foot: the middle of its bottom (default [0,0,0], standing on the ground); or center.", &format!(r##"{{"name":{{"type":"string"}},"size":{v3},"foot":{v3},"center":{v3},"color":{{"type":"string","description":"#rrggbb"}},"mat":{{"type":"string","description":"a palette material (state lists them)"}}}}"##), &["size"]),
-        tool("add_mesh", "Add an object from points and faces (each face a convex polygon, counter-clockwise seen from outside).", r##"{"name":{"type":"string"},"positions":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"faces":{"type":"array","description":"[[i,j,k…]…] or [{\"v\":[…],\"color\":\"#rrggbb\"}…]"},"color":{"type":"string"},"mat":{"type":"string"}}"##, &["positions", "faces"]),
+        tool("add_mesh", "Add an object from points and faces (each face a convex polygon, counter-clockwise seen from outside), and rods and balls from edges and points whose material has a thick (a table's legs, a railing, a tree's branches: one line each). The face material \"∅\" leaves a face out (a window in a wall).", r##"{"name":{"type":"string"},"positions":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"faces":{"type":"array","description":"[[i,j,k…]…] or [{\"v\":[…],\"color\":\"#rrggbb\",\"mat\":name}…]"},"edges":{"type":"array","description":"[{\"v\":[i,j],\"mat\":name}…]: rods as thick as their material says (its radius); \"crease\":true keeps a line sharp in a curved surface"},"points":{"type":"array","description":"[{\"v\":i,\"mat\":name}…]: balls of the material's thick as radius"},"color":{"type":"string"},"mat":{"type":"string"}}"##, &["positions"]),
+        tool("material", "Make or change a palette material; what is made of it changes at once. color, metal, rough, alpha, emit (0…5: glows), soft. thick (metres or \"2cm\"; 0: none): its faces become walls that thick (inward in a closed mesh), its edges rods and its points balls of that radius. frame: its faces become a frame of beams along their edges (a scaffold, a window frame). organic + blend (0…1): its rods and balls melt into one smooth body. curve (0…1): its faces are the cage of a smooth surface (Catmull-Clark; curve_res 2…64: how fine): model a rounded thing with few faces.", r#"{"name":{"type":"string"},"color":{"type":"string"},"metal":{"type":"number"},"rough":{"type":"number"},"alpha":{"type":"number"},"emit":{"type":"number"},"soft":{"type":"number"},"thick":{},"frame":{"type":"boolean"},"organic":{"type":"boolean"},"blend":{"type":"number"},"curve":{"type":"number"},"curve_res":{"type":"number"}}"#, &["name"]),
+        tool("add_text", "Words as a solid object in a blocky stroke font (A-Z 0-9 . , : ! ? - _ + / ' and the Hungarian accents; lower case is upper case; \\n: a new line). at: the middle of the words (default: standing on the ground at 0, 0); height: a letter's, in metres; facing +z, turned by rotate_y (degrees); lying: flat on the ground.", &format!(r#"{{"text":{{"type":"string"}},"name":{{"type":"string"}},"at":{v3},"height":{{"type":"number"}},"rotate_y":{{"type":"number"}},"lying":{{"type":"boolean"}},"mat":{{"type":"string"}},"color":{{"type":"string"}}}}"#), &["text"]),
+        tool("rename", "Give an object or a group another name (a taken one gets a number after it).", r#"{"name":{"type":"string"},"to":{"type":"string"}}"#, &["name", "to"]),
+        tool("bake", "Turn what the materials make of an object or a group (walls, rods, frames, organic and curved surfaces) into plain faces.", r#"{"name":{"type":"string"}}"#, &["name"]),
         tool("group", "Make a group of objects (and groups: they nest): from then on the group's name works wherever an object's does (transform, recolor, remove, camera look_at_object) and the person handles it as one model. state shows each object's group as a path (room/table).", r#"{"name":{"type":"string"},"members":{"type":"array","items":{"type":"string"}}}"#, &["name", "members"]),
         tool("instance", "Place copies of an object or of a whole group (the prototype stays): each copy with its foot at `at`, optionally sized (scale: a number or [x,y,z], from its foot), turned (rotate_y, degrees) and recoloured (color). Model a repeated thing ONCE and place every further one with this, never build the same geometry again. A group's copy is a new group under a fresh name.", &format!(r#"{{"source":{{"type":"string"}},"copies":{{"type":"array","items":{{"type":"object","properties":{{"at":{v3},"scale":{{}},"rotate_y":{{"type":"number"}},"color":{{"type":"string"}}}}}}}}}}"#), &["source", "copies"]),
         tool("ungroup", "Take a group apart by one level: its objects and the groups in it stand on their own again.", r#"{"name":{"type":"string"}}"#, &["name"]),
@@ -855,6 +989,38 @@ mod tests {
     fn call_json(a: &mut App, name: &str, args: &str) -> Json {
         let line = format!(r#"{{"name":"{name}","arguments":{args}}}"#);
         json::parse(&answer(a, &line, false)).unwrap()
+    }
+
+    #[test]
+    fn walls_rods_curves_and_words_over_mcp() {
+        let mut a = headless(None);
+        let said = |j: &Json| j.get("content").arr().iter().filter_map(|c| c.get("text").str().map(String::from)).collect::<Vec<_>>().join(" ");
+        let ok = |a: &mut App, n: &str, x: &str| {
+            let r = call_json(a, n, x);
+            assert!(r.get("isError") != &Json::Bool(true), "{n}: {}", said(&r));
+            said(&r)
+        };
+        assert!(ok(&mut a, "material", r##"{"name":"pipe","color":"#889099","thick":"5cm"}"##).contains("5 cm"));
+        let t = ok(&mut a, "add_mesh", r#"{"name":"leg","positions":[[0,0,0],[0,1,0]],"edges":[{"v":[0,1],"mat":"pipe"}],"points":[{"v":1,"mat":"pipe"}]}"#);
+        assert!(t.contains("0.1"), "{t}");
+        assert!((a.scene.objects[0].shown().bounds().max[1] - 1.05).abs() < 1e-9);
+        assert!(call_json(&mut a, "add_mesh", r#"{"positions":[[0,0,0]],"edges":[{"v":[0,3],"mat":"pipe"}]}"#).get("isError") == &Json::Bool(true));
+        assert!(call_json(&mut a, "material", r#"{"name":"x","curve":3}"#).get("isError") == &Json::Bool(true));
+        assert!(call_json(&mut a, "material", r#"{"name":"x","frame":true}"#).get("isError") == &Json::Bool(true));
+        ok(&mut a, "material", r#"{"name":"soft","curve":1}"#);
+        ok(&mut a, "add_box", r#"{"name":"pebble","size":[1,1,1],"mat":"soft"}"#);
+        assert_eq!(a.scene.objects[1].shown().faces.len(), 384);
+        assert!(ok(&mut a, "bake", r#"{"name":"pebble"}"#).contains("384"));
+        ok(&mut a, "add_text", r#"{"text":"Szia","at":[0,2,0],"height":0.5,"rotate_y":90}"#);
+        let b = a.scene.objects[2].mesh.bounds();
+        assert!(b.size()[2] > 1.0 && b.size()[0] < 0.2 && (b.center[1] - 2.0).abs() < 0.1, "{b:?}");
+        ok(&mut a, "rename", r#"{"name":"text","to":"sign"}"#);
+        assert!(ok(&mut a, "state", "{}").contains("pipe (thick 5 cm)"));
+        ok(&mut a, "render", r#"{"width":64,"height":48}"#);
+        // every tool's schema reads
+        for t in tools().arr() {
+            assert!(!t.get("inputSchema").get("properties").is_null() && (t.get("name").str() == Some("state") || !t.get("inputSchema").get("properties").obj().is_empty()), "{:?}", t.get("name"));
+        }
     }
 
     #[test]

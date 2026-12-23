@@ -87,10 +87,11 @@ pub fn ray_scene(objs: &[crate::scene::Object], o: V3, d: V3, skip: &[usize], ma
     let d = norm(d);
     let mut best: Option<(usize, V3, V3, f64)> = None;
     for (i, ob) in objs.iter().enumerate() {
-        if skip.contains(&i) || ob.ghost || ob.mesh.faces.is_empty() {
+        if skip.contains(&i) || ob.ghost || ob.shown().faces.is_empty() {
             continue;
         }
-        let b = ob.mesh.bounds();
+        let ob = ob.shown();
+        let b = ob.bounds();
         // the ray against the bounding sphere first
         let oc = sub(b.center, o);
         let t = dot(oc, d);
@@ -98,8 +99,8 @@ pub fn ray_scene(objs: &[crate::scene::Object], o: V3, d: V3, skip: &[usize], ma
         if dd > b.radius * b.radius * 1.0001 + 1e-12 || t + b.radius < 0.0 {
             continue;
         }
-        let p = &ob.mesh.positions;
-        for f in &ob.mesh.faces {
+        let p = &ob.positions;
+        for f in &ob.faces {
             for k in 1..f.v.len().saturating_sub(1) {
                 let (a, bb, c) = (p[f.v[0] as usize], p[f.v[k] as usize], p[f.v[k + 1] as usize]);
                 let (e1, e2) = (sub(bb, a), sub(c, a));
@@ -341,10 +342,11 @@ impl App {
         best.1
     }
 
-    /// G G: the gizmo on the object under the cross (again: off).
+    /// G: the gizmo on this object (its group, the selection it is in).
     pub fn gg_on(&mut self, obj: usize) {
         // (a group is one model: the gizmo takes all of it)
-        let objs = self.unit_of(obj);
+        // (and so is what is selected: all of it)
+        let objs = if self.sel.contains(&obj) { self.subjects() } else { self.unit_of(obj) };
         if self.locked_note(&objs) {
             return;
         }
@@ -366,14 +368,26 @@ impl App {
             }
         }
         // the foot: the model's lowest point along that up, under its middle
-        let low = objs.iter().flat_map(|&i| self.scene.objects[i].mesh.positions.iter()).map(|p| dot(sub(*p, b.center), n)).fold(f64::INFINITY, f64::min);
+        let low = objs.iter().flat_map(|&i| self.scene.objects[i].shown().positions.iter()).map(|p| dot(sub(*p, b.center), n)).fold(f64::INFINITY, f64::min);
         let f = add(b.center, mul(n, low));
         let (r, _, _) = self.cam.basis();
         let u = perp(n, r);
         let (local, shape) = self.gg.as_ref().filter(|g| g.free).map(|g| (g.local, g.shape)).unwrap_or((true, false));
         self.gg = Some(Gg { obj, objs, f, n, u, drag: None, free: self.gg_free, c: b.center, ax: [u, n, cross(u, n)], local, shape, lock: None });
-        let name = self.unit_name(obj);
+        let n = self.selected_units();
+        let name = if self.sel.contains(&obj) && n > 1 { format!("{n} models") } else { self.unit_name(obj) };
         self.note(if self.gg_free { format!("free gizmo on {name} · \\ the standing one") } else { format!("gizmo on {name} · \\ the free one") });
+    }
+
+    /// G: the gizmo on the selection or on what is under the cross; nothing there: the free move (of the target).
+    pub fn g_key(&mut self) {
+        match self.sel.first().copied().or(self.aim_obj().filter(|&i| self.in_scope(i))) {
+            Some(i) => {
+                self.gg_on(i);
+                self.g_at = self.gg.is_some().then(std::time::Instant::now);
+            }
+            None => self.start_tool(crate::app::Kind::Grab),
+        }
     }
 
     pub fn gg_off(&mut self) {
@@ -391,13 +405,25 @@ impl App {
         }
         let Some(g) = self.gg.as_ref() else { return false };
         let free = g.free && g.drag.is_none();
+        let (shape, busy) = (g.shape, g.drag.is_some());
         match k {
             Key::Esc | Key::Enter => self.gg_off(),
             Key::Ctrl('d') => self.gg_copy_beside(),
             // the free gizmo's tools: ' (á) turn + size, g move; x y keep the dot to an axis. (W A S D, the arrows, R and
             // F stay the flight's: s is "back" here as everywhere.)
             Key::Char('\'' | 'á' | 'Á') if free => self.gg_tool(true),
-            Key::Char('g') if free => self.gg_tool(false),
+            // G: from turn + size back to move, else the gizmo goes; the second of a quick G G: the free move instead of it
+            Key::Char('g') if !busy && !(self.store_open && self.store_focus) => {
+                let quick = self.g_at.take().is_some_and(|t| t.elapsed().as_millis() < 450);
+                if free && shape {
+                    self.gg_tool(false);
+                } else if quick {
+                    self.gg_off();
+                    self.start_tool(crate::app::Kind::Grab);
+                } else {
+                    self.gg_off();
+                }
+            }
             Key::Char(c @ ('x' | 'y')) if free => self.gg_lock(if c == 'x' { 0 } else { 1 }),
             _ => return false,
         }
@@ -411,7 +437,7 @@ impl App {
         self.dirty = true;
         match self.gg.as_ref().map(|g| g.obj) {
             Some(obj) => self.gg_on(obj),
-            None => self.note(if self.gg_free { "G G puts on the free gizmo (\\ the standing one)" } else { "G G puts on the standing gizmo (\\ the free one)" }),
+            None => self.note(if self.gg_free { "G puts on the free gizmo (\\ the standing one)" } else { "G puts on the standing gizmo (\\ the free one)" }),
         }
     }
 

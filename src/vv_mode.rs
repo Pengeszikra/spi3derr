@@ -187,9 +187,9 @@ impl App {
         let ((px, py), cam) = self.vv_px()?;
         if let Some((obj, face, p)) = self.hit_at(px, py) {
             if obj >= 0 && want.is_none_or(|w| matches!(w, Carrier::Object(i, _) if *i == obj as usize)) {
-                let o = &self.scene.objects[obj as usize];
-                let n = o.mesh.faces.get(face.max(0) as usize).map(|f| {
-                    let q = |k: usize| o.mesh.positions[f.v[k] as usize];
+                let o = self.scene.objects[obj as usize].shown();
+                let n = o.faces.get(face.max(0) as usize).map(|f| {
+                    let q = |k: usize| o.positions[f.v[k] as usize];
                     let mut n = [0.0; 3];
                     for k in 1..f.v.len().saturating_sub(1) {
                         n = add(n, cross(sub(q(k), q(0)), sub(q(k + 1), q(0))));
@@ -200,7 +200,7 @@ impl App {
                 if dot(n, sub(cam.eye, p)) < 0.0 {
                     n = mul(n, -1.0);
                 }
-                return Some(Under { point: p, normal: n, carrier: Carrier::Object(obj as usize, o.name.clone()) });
+                return Some(Under { point: p, normal: n, carrier: Carrier::Object(obj as usize, self.scene.objects[obj as usize].name.clone()) });
             }
         }
         if want.is_some_and(|w| !matches!(w, Carrier::Sphere(..))) {
@@ -349,7 +349,7 @@ impl App {
                         }
                     }
                 }
-                Some(Surface::Mesh { raycast: vv::mesh_raycast(&o.mesh), toward: Some(u.normal) })
+                Some(Surface::Mesh { raycast: vv::mesh_raycast(o.shown()), toward: Some(u.normal) })
             }
         }
     }

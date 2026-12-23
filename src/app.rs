@@ -271,6 +271,8 @@ pub struct Frame {
 }
 
 pub const STEP_KEYS: &str = "wasdrf";
+/// The rows of the material panel (P).
+pub const PROPS: [&str; 7] = ["metal", "rough", "alpha", "emit", "soft", "thick", "curve"];
 
 pub struct App {
     pub scene: Scene,
@@ -372,6 +374,8 @@ pub struct App {
     pub gg: Option<crate::gizmo::Gg>,
     /// which gizmo G G puts on: the free one (\ or ű switches), or the one standing on the surface
     pub gg_free: bool,
+    /// when G put the gizmo on (a second G soon after: the free move)
+    pub g_at: Option<Instant>,
     /// Y Y: the blade (a katana on the surface; . cuts)
     pub blade: Option<crate::blade::Blade>,
 }
@@ -476,6 +480,7 @@ impl App {
             blade: None,
             gg: None,
             gg_free: false,
+            g_at: None,
             walk: None,
             dot_turned: false,
         };
@@ -1051,10 +1056,10 @@ impl App {
     }
 
     /// Where M would put a thing down: the face under the cross (and its normal), or in front of the camera.
-    fn drop_point(&self) -> (V3, V3) {
+    pub(crate) fn drop_point(&self) -> (V3, V3) {
         match self.aim_hit() {
             Some((o, f, p)) if o >= 0 => {
-                let n = self.scene.objects.get(o as usize).and_then(|ob| ob.mesh.faces.get(f as usize).map(|fc| crate::mesh::newell(&ob.mesh.face_points(fc)))).unwrap_or([0.0, 1.0, 0.0]);
+                let n = self.scene.objects.get(o as usize).and_then(|ob| ob.shown().faces.get(f as usize).map(|fc| crate::mesh::newell(&ob.shown().face_points(fc)))).unwrap_or([0.0, 1.0, 0.0]);
                 // (an open shell seen from behind: the side facing the eye)
                 let n = if dot(n, sub(self.cam.eye, p)) < 0.0 { mul(n, -1.0) } else { n };
                 (p, n)
@@ -1194,15 +1199,55 @@ impl App {
             return;
         }
         let m = self.scene.palette[self.mat].clone();
+        let f = self.cage_hit(o as usize, f);
         self.push_undo();
         let ob = &mut self.scene.objects[o as usize];
         for (k, fc) in ob.mesh.faces.iter_mut().enumerate() {
-            if whole || k == f as usize {
+            if whole || k as i32 == f {
                 fc.mat = Some(m.name.clone());
                 fc.color = Some(m.color.clone());
             }
         }
+        // (a rod, a ball: the edge or the point it is)
+        let none = m.name == crate::thick::NONE;
+        let ne = ob.mesh.edges.len();
+        let it = |k: usize, had: bool| (whole && had && !none) || -2 - k as i32 == f;
+        for (k, e) in ob.mesh.edges.iter_mut().enumerate().filter(|(k, e)| it(*k, e.mat.is_some())) {
+            let _ = k;
+            (e.mat, e.color) = (Some(m.name.clone()), None);
+        }
+        for (_, p) in ob.mesh.points.iter_mut().enumerate().filter(|(k, _)| it(ne + k, true)) {
+            (p.mat, p.color) = (Some(m.name.clone()), None);
+        }
         self.dirty = true;
+    }
+
+    /// What of the object's own mesh a seen face is (Object::cage_face); in Q the cage's face under the cross itself, so one
+    /// that is not there (∅, a frame's) can be taken too.
+    fn cage_hit(&self, o: usize, f: i32) -> i32 {
+        let own = self.scene.objects[o].cage_face(f);
+        if own >= 0 && self.edit.as_ref().is_some_and(|e| e.obj == o) {
+            if let Some(c) = self.aim_px().and_then(|(x, y)| self.edit_face(x, y)) {
+                return c as i32;
+            }
+        }
+        own
+    }
+
+    /// Q: the face of the edited object under a picture pixel: of its own mesh, whatever its materials make of it.
+    fn edit_face(&self, px: usize, py: usize) -> Option<usize> {
+        let e = self.edit.as_ref()?;
+        let o = self.scene.objects.get(e.obj)?;
+        if o.solid.is_some() {
+            let cam = &self.frame.as_ref()?.cam;
+            return edit::face_under(&o.mesh, cam.eye, cam.ray(px as f64 + 0.5, py as f64 + 0.5));
+        }
+        self.hit_at(px, py).filter(|h| h.0 == e.obj as i32 && h.1 >= 0).map(|h| h.1 as usize).filter(|&f| f < o.mesh.faces.len())
+    }
+
+    /// Q with nothing picked: what is under the cross becomes the selection.
+    pub(crate) fn pick_under(&mut self) {
+        self.cursor_item(None);
     }
 
     pub fn pick_material(&mut self) {
@@ -1210,11 +1255,18 @@ impl App {
         if o < 0 {
             return;
         }
-        let name = self.scene.objects[o as usize].mesh.faces.get(f as usize).and_then(|fc| fc.mat.clone());
+        let m = &self.scene.objects[o as usize].mesh;
+        let c = self.cage_hit(o as usize, f);
+        let name = match usize::try_from(c) {
+            Ok(k) => m.faces.get(k).and_then(|fc| fc.mat.clone()),
+            Err(_) => m.edges.iter().map(|e| &e.mat).chain(m.points.iter().map(|p| &p.mat)).nth((-2 - c).max(0) as usize).cloned().flatten(),
+        };
         match name.and_then(|n| self.scene.palette.iter().position(|m| m.name == n)) {
             Some(k) => {
                 self.mat = k;
-                self.note(format!("material: {}", self.scene.palette[k].name));
+                let m = &self.scene.palette[k];
+                let t = m.shape_text();
+                self.note(format!("material: {}{}{t}", m.name, if t.is_empty() { "" } else { " · " }));
             }
             None => self.note("that face has no palette material"),
         }
@@ -1533,7 +1585,7 @@ impl App {
         let (Some((px, py)), Some(fr)) = (self.aim_px(), self.frame.as_ref()) else { return };
         let m = &self.scene.objects[e.obj].mesh;
         let (x, y) = (px as f64 + 0.5, py as f64 + 0.5);
-        let under = self.hit_at(px, py).filter(|h| h.0 == e.obj as i32 && h.1 >= 0).map(|h| h.1 as usize);
+        let under = self.edit_face(px, py);
         let mut sel = Sel::default();
         match mode {
             Mode::Faces => match under {
@@ -1672,6 +1724,11 @@ impl App {
         for &v in &lone {
             dup(&mut m, v);
         }
+        // (the rods, sharp lines and balls among them too)
+        let mut els = Mesh::default();
+        els.keep_elements(&orig, |i| copy.get(&i).copied());
+        m.edges.extend(els.edges);
+        m.points.extend(els.points);
         if copy.is_empty() {
             return self.note("Ctrl+D: nothing to duplicate");
         }
@@ -1702,22 +1759,7 @@ impl App {
     fn start_bevel(&mut self) {
         let Some(e) = self.edit.clone() else { return };
         let m = &self.scene.objects[e.obj].mesh;
-        let mut lines: Vec<(u32, u32)> = match e.mode {
-            Mode::Lines => e.sel.lines.clone(),
-            Mode::Points => edit::lines(m).into_iter().filter(|l| e.sel.points.contains(&l.0) && e.sel.points.contains(&l.1)).collect(),
-            Mode::Faces => {
-                let mut c: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
-                for &fi in &e.sel.faces {
-                    let f = &m.faces[fi];
-                    for k in 0..f.v.len() {
-                        *c.entry(edit::line_key(f.v[k], f.v[(k + 1) % f.v.len()])).or_default() += 1;
-                    }
-                }
-                let mut v: Vec<(u32, u32)> = c.into_iter().filter(|x| x.1 == 1).map(|x| x.0).collect();
-                v.sort();
-                v
-            }
-        };
+        let mut lines = edit::lines_of(m, e.mode, &e.sel);
         if lines.is_empty() {
             self.cursor_item(Some(Mode::Lines));
             if let Some(ed) = self.edit.as_ref() {
@@ -1878,7 +1920,7 @@ impl App {
             None => {
                 // nothing there: a new 1 m cube of the current material in front of the camera
                 let m = self.scene.palette[self.mat].clone();
-                let d = (self.unit * 30.0).max(2.0);
+                let d = (self.unit * 30.0).max(4.0);
                 let at = add(self.cam.eye, mul(self.cam.f(), d));
                 self.push_undo();
                 let name = self.scene.fresh_name("cube");
@@ -1956,8 +1998,7 @@ impl App {
                 best.1.map(|l| (Mode::Lines, 0, l))
             }
             Mode::Faces => {
-                let h = self.hit_at(px, py)?;
-                (h.0 == e.obj as i32 && h.1 >= 0).then_some((Mode::Faces, h.1 as usize, (0, 0)))
+                self.edit_face(px, py).map(|f| (Mode::Faces, f, (0, 0)))
             }
         }
     }
@@ -2039,6 +2080,9 @@ impl App {
             Key::Char('s') => self.start_tool(Kind::Size),
             Key::Char('r') => self.start_tool(Kind::Turn),
             Key::Ctrl('b') => self.start_bevel(),
+            Key::Char(',') => self.paint_picked(),
+            Key::Char('`' | 'í' | 'Í') => self.crease_picked(),
+            Key::Char('M') => self.merge_picked(),
             Key::Ctrl('d') => self.edit_duplicate(),
             Key::Char('e') => {
                 if e.sel.faces.is_empty() || e.mode != Mode::Faces {
@@ -2065,8 +2109,15 @@ impl App {
             Key::Char('f') => {
                 let m = &self.scene.objects[e.obj].mesh;
                 let pts = edit::points_of(m, e.mode, &e.sel);
-                if pts.len() < 3 || e.mode == Mode::Faces {
-                    self.note("F fills: select three or more points (1) or the lines round a hole (2)");
+                if pts.len() == 2 && e.mode == Mode::Points {
+                    // two points: a line between them, of the chosen material
+                    self.push_undo();
+                    let m = self.scene.palette[self.mat].name.clone();
+                    let l = edit::line_key(pts[0], pts[1]);
+                    crate::thick::set_edges(&mut self.scene.objects[e.obj].mesh, &[l], Some(&m));
+                    self.note(format!("a line of {m}"));
+                } else if pts.len() < 3 || e.mode == Mode::Faces {
+                    self.note("F fills: select three or more points (1) or the lines round a hole (2); two points: a line");
                 } else {
                     self.push_undo();
                     let f = edit::fill(&mut self.scene.objects[e.obj].mesh, &pts);
@@ -2089,13 +2140,14 @@ impl App {
                     self.push_undo();
                     let n = edit::delete(&mut self.scene.objects[e.obj].mesh, e.mode, &e.sel);
                     self.edit.as_mut().unwrap().sel.clear();
-                    if self.scene.objects[e.obj].mesh.faces.is_empty() {
+                    let left = &self.scene.objects[e.obj].mesh;
+                    if left.faces.is_empty() && left.edges.is_empty() && left.points.is_empty() {
                         self.leave_edit();
                         self.scene.objects.remove(e.obj);
                         self.removed(&[e.obj]);
-                        self.note("the last face went: the object is gone");
+                        self.note("the last of it went: the object is gone");
                     } else {
-                        self.note(format!("{n} faces deleted"));
+                        self.note(format!("{n} deleted (faces, rods, balls)"));
                     }
                 }
             }
@@ -2269,8 +2321,8 @@ impl App {
         match k {
             Key::Up => self.mat = (self.mat + n - 1) % n,
             Key::Down => self.mat = (self.mat + 1) % n,
-            Key::Tab => self.prop = (self.prop + 1) % 5,
-            Key::BackTab => self.prop = (self.prop + 4) % 5,
+            Key::Tab => self.prop = (self.prop + 1) % PROPS.len(),
+            Key::BackTab => self.prop = (self.prop + PROPS.len() - 1) % PROPS.len(),
             Key::Left | Key::Right | Key::ShiftLeft | Key::ShiftRight => {
                 let d = match k {
                     Key::Left => -0.05,
@@ -2280,17 +2332,27 @@ impl App {
                 };
                 self.push_undo();
                 let m = &mut self.scene.palette[self.mat];
+                if self.prop == 5 {
+                    // (the thickness: a slider from 1 mm to 100 000 km, two digits; from none it starts at 1 cm)
+                    use crate::thick::{slider_to_thick, thick_to_slider};
+                    let s = thick_to_slider(m.thick);
+                    m.thick = if s == 0.0 && d > 0.0 { 0.01 } else if s + d * 0.4 < 0.0005 { 0.0 } else { slider_to_thick(s + d * 0.4) };
+                    self.dirty = true;
+                    return true;
+                }
                 let v = match self.prop {
                     0 => &mut m.metal,
                     1 => &mut m.rough,
                     2 => &mut m.alpha,
                     3 => &mut m.emit,
+                    6 => &mut m.curve,
                     _ => &mut m.soft,
                 };
                 let max = if self.prop == 3 { 5.0 } else { 1.0 };
                 *v = ((*v + d) * 100.0).round() / 100.0;
                 *v = v.clamp(0.0, max);
             }
+            Key::Enter if self.edit.as_ref().is_some_and(|e| !e.sel.is_empty(e.mode)) => self.paint_picked(),
             Key::Enter => self.paint(false),
             Key::Esc | Key::Char('p') => self.palette_open = false,
             _ => return false,
@@ -2781,6 +2843,9 @@ impl App {
                 } else {
                     format!("{}.3draft", self.scene.name.replace([' ', '/'], "-"))
                 };
+                // (a name without an ending is a .3draft)
+                let bare = !path.rsplit('/').next().unwrap_or("").contains('.');
+                let path = if bare { format!("{path}.3draft") } else { path };
                 self.scene.vv_sketch = self.vv_json(); // (the VV sketch goes with the scene)
                 if self.scene.objects.is_empty() && self.scene.vv_sketch.is_none() && self.scene.sky.is_none() {
                     return self.note("nothing to save: the scene is empty");
@@ -2861,7 +2926,10 @@ impl App {
             }
             "mat" | "material" => {
                 // /mat name [#hex]: choose it, recolour it, or make it
-                let Some(name) = rest.first() else { return self.note("/mat name [#rrggbb]") };
+                let Some(name) = rest.first() else { return self.note("/mat name [#rrggbb] · /mat none") };
+                if matches!(name.as_str(), "none" | crate::thick::NONE) {
+                    return self.choose_none();
+                }
                 let hex = rest.get(1).filter(|h| h.starts_with('#') && (h.len() == 4 || h.len() == 7)).cloned();
                 if let Some(k) = self.scene.palette.iter().position(|m| &m.name == name) {
                     self.mat = k;
@@ -2873,6 +2941,10 @@ impl App {
                                 if f.mat.as_deref() == Some(name) {
                                     f.color = Some(h.clone());
                                 }
+                            }
+                            let els = o.mesh.edges.iter_mut().map(|e| (&e.mat, &mut e.color)).chain(o.mesh.points.iter_mut().map(|p| (&p.mat, &mut p.color)));
+                            for (_, c) in els.filter(|x| x.0.as_deref() == Some(name)) {
+                                *c = None;
                             }
                         }
                         self.dirty = true;
@@ -2960,7 +3032,15 @@ impl App {
                 }
                 _ => self.note(format!("/vehicle starship · car · none (now: {})", if self.car.is_some() { "car" } else if self.ship.is_some() { "starship" } else { "none" })),
             },
-            "stand" => self.stand(),
+            "stand" => self.stand_look(),
+            "walk" => self.stand(),
+            "text" => {
+                let words = t.trim_start().split_once(char::is_whitespace).map(|x| x.1.to_string()).unwrap_or_default();
+                self.text_command(&words);
+            }
+            "rename" => self.rename_command(&arg),
+            "bake" => self.bake_command(&arg),
+            c if self.shape_command(c, &arg) => {}
             "group" => self.group_now(if arg.trim().is_empty() { None } else { Some(arg.trim()) }),
             "ungroup" => self.ungroup_now(),
             "enter" => {
@@ -3096,6 +3176,7 @@ impl App {
         self.redo.clear();
         self.mat = self.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         self.frame = None;
+        self.scene.derive(&[]);
         self.fit();
         self.dirty = true;
         self.note(info);
@@ -3270,27 +3351,10 @@ impl App {
             }
             return;
         }
-        // G G: the first G started a move; the second, soon after, takes it back and puts the gizmo on
-        if matches!(k, Key::Char('g')) && self.edit.is_none() && self.last_key.is_some_and(|(lk, t)| lk == Key::Char('g') && t.elapsed().as_millis() < 450) {
-            if matches!(self.tool.as_ref().map(|t| t.kind), Some(Kind::Grab)) {
-                self.cancel_tool();
-            }
-            self.last_key = None;
-            match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()) {
-                Some(i) if self.gg.as_ref().is_some_and(|g| g.objs.contains(&i)) => self.gg_off(),
-                Some(i) => self.gg_on(i),
-                None => self.note("gg: put the cross on a model"),
-            }
-            return;
-        }
         if self.tool.is_some() && self.tool_key(k) {
             return;
         }
         if self.edit.is_none() && self.gg_key(k) {
-            // (a G that chose the free gizmo's move tool still counts as the first G of G G)
-            if k == Key::Char('g') {
-                self.last_key = Some((k, Instant::now()));
-            }
             return;
         }
         if k == Key::Char('?') {
@@ -3318,7 +3382,7 @@ impl App {
                 return;
             }
             // what changes other objects waits until the edit mode is left
-            if matches!(k, Key::Char('m' | 'k' | 'b' | 'g' | 'r' | 's' | ',' | '.' | '<' | '>' | '7' | 'X')) {
+            if matches!(k, Key::Char('m' | 'k' | 'b' | 'g' | 'r' | 's' | '.' | '<' | '>' | '7' | 'X')) {
                 self.note("Q leaves the edit mode first");
                 return;
             }
@@ -3353,7 +3417,13 @@ impl App {
             Key::Char(c @ ('R' | 'S' | 'W' | 'A' | 'D' | 'F')) => self.speed_key(c.to_ascii_lowercase()),
             Key::Char('r') => self.start_tool(Kind::Turn),
             Key::Char('s') => self.start_tool(Kind::Size),
-            Key::Char('g') => self.start_tool(Kind::Grab),
+            Key::Char('g') => self.g_key(),
+            // N N: words where you look
+            Key::Char('n') if self.last_key.is_some_and(|(lk, t)| lk == Key::Char('n') && t.elapsed().as_millis() < 450) => {
+                self.line = Line::Prompt { text: "/text ".into(), hist: None };
+                self.last_key = None;
+                return;
+            }
             Key::Char(' ') => {
                 self.vel = [0.0; 3];
                 if let Some(sh) = self.ship.as_mut() {
@@ -4226,7 +4296,7 @@ mod tests {
         let b0 = a.scene.objects[deck].mesh.bounds();
         let c = cell_of(&a, deck);
         click(&mut a, c, false);
-        keys(&mut a, "gy2\n");
+        keys(&mut a, "ggy2\n");
         let b1 = a.scene.objects[deck].mesh.bounds();
         assert!((b1.min[1] - b0.min[1] - 2.0).abs() < 1e-9 && (b1.min[0] - b0.min[0]).abs() < 1e-9);
         keys(&mut a, "s2\n");
@@ -4374,6 +4444,10 @@ mod tests {
         a.cam.pitch = -0.6;
         a.draw(100, 32);
         a.command("/stand");
+        assert!(a.walk.is_none(), "/stand only looks round from there");
+        assert!((a.cam.eye[1] - 1.62).abs() < 1e-6, "{:?}", a.cam.eye);
+        a.cam.eye = [0.0, 10.0, 0.0];
+        a.command("/walk");
         assert!(a.walk.is_some());
         assert!((a.cam.eye[1] - 1.62).abs() < 1e-6, "{:?}", a.cam.eye);
         assert!(a.cam.pitch.abs() < 1e-9, "looking level");
@@ -4448,12 +4522,12 @@ mod tests {
         a.cam.eye = [0.0, 4.0, 8.0];
         a.cam.look_at([0.0, 0.5, 0.0]);
         a.draw(100, 32);
-        keys(&mut a, "gg");
+        keys(&mut a, "g");
         let g = a.gg.clone().expect("the gizmo is on");
         assert_eq!(g.obj, 1);
         assert!(len(sub(g.f, [0.0, 0.0, 0.0])) < 1e-6, "{:?}", g.f);
         assert!(len(sub(g.n, [0.0, 1.0, 0.0])) < 1e-6);
-        assert!(a.tool.is_none(), "the first G's move is taken back");
+        assert!(a.tool.is_none(), "no free move with it");
         // an arrow: along it, the foot staying on the ground
         let h = a.gg_handle_px(Handle::Arrow(0)).unwrap();
         let tip = a.gg_handle_px(Handle::Dot).unwrap();
@@ -4474,7 +4548,7 @@ mod tests {
         // ▼ dragged down: it keeps shrinking all the way (it never turns into a grow or a lean on the way)
         a.mouse = None;
         a.draw(100, 32);
-        keys(&mut a, "gg");
+        keys(&mut a, "g");
         let dn = a.gg_handle_px(Handle::Shrink).unwrap();
         let x0 = a.pic_rect.0;
         let cell = |p: (f64, f64)| (x0 + p.0 as usize + 1, (p.1 / 2.0) as usize + 1);
@@ -4497,7 +4571,7 @@ mod tests {
         // Alt + the dot: a copy is dragged away, the original stays
         a.mouse = None; // (the cross in the middle again: on the box)
         a.draw(100, 32);
-        keys(&mut a, "gg");
+        keys(&mut a, "g");
         assert!(a.gg.is_some());
         let n0 = a.scene.objects.len();
         let d = a.gg_handle_px(Handle::Dot).unwrap();
@@ -4542,7 +4616,7 @@ mod tests {
         assert_eq!(a.unit_name(2), "table");
         // G along x, typed: both members move by the same
         let before: Vec<Mesh> = a.scene.objects.iter().map(|o| o.mesh.clone()).collect();
-        keys(&mut a, "gx2\n");
+        keys(&mut a, "ggx2\n");
         for i in [1, 2] {
             let d = sub(a.scene.objects[i].mesh.bounds().center, before[i].bounds().center);
             assert!(len(sub(d, [2.0, 0.0, 0.0])) < 1e-9, "{i}: {d:?}");
@@ -4628,7 +4702,7 @@ mod tests {
     fn the_gg_gizmo_takes_the_whole_group() {
         use crate::gizmo::Handle;
         let mut a = grouped();
-        keys(&mut a, "gg");
+        keys(&mut a, "g");
         let g = a.gg.clone().expect("the gizmo is on");
         assert_eq!(g.objs, vec![1, 2]);
         assert!(len(sub(g.f, [0.0, 0.0, 0.0])) < 1e-6, "the foot of the whole table: {:?}", g.f);
@@ -4655,13 +4729,13 @@ mod tests {
             a.mouse = None;
             a.draw(100, 32);
             std::thread::sleep(std::time::Duration::from_millis(500));
-            keys(a, "gg");
+            keys(a, "g");
             assert!(a.gg.is_some());
         };
         // \ chooses the free gizmo (ű on a Hungarian keyboard), G G puts it on the whole group
         a.key(Key::Char('\\'));
         assert!(a.gg_free);
-        keys(&mut a, "gg");
+        keys(&mut a, "g");
         let g = a.gg.clone().expect("the gizmo is on");
         assert!(g.free && g.local && !g.shape);
         assert_eq!(g.objs, vec![1, 2]);
@@ -4772,12 +4846,156 @@ mod tests {
         a.sel.clear();
         a.target = None;
         a.draw(240, 80);
-        keys(&mut a, "gg");
+        keys(&mut a, "g");
         save(&mut a, "stand");
         a.key(Key::Char('ű'));
         save(&mut a, "free-move");
         a.key(Key::Char('á'));
         save(&mut a, "free-shape");
+    }
+
+    /// A 1 m cube of wood in the middle of the picture, on nothing.
+    fn one_cube() -> App {
+        let mut a = app("bridge");
+        a.command("/new");
+        a.scene.objects.push(Object::new("box", Mesh::cube([1.0; 3], [0.0; 3], "wood", "#8a5a36")));
+        a.cam.eye = [0.0, 0.0, 4.0];
+        a.cam.look_at([0.0; 3]);
+        a.command("/mat wood");
+        a.draw(100, 32);
+        a
+    }
+
+    #[test]
+    fn g_is_the_gizmo_and_g_g_the_free_move() {
+        let mut a = one_cube();
+        keys(&mut a, "g");
+        assert!(a.gg.is_some() && a.tool.is_none());
+        keys(&mut a, "g");
+        assert!(a.gg.is_none() && matches!(a.tool.as_ref().map(|t| t.kind), Some(Kind::Grab)));
+        a.key(Key::Esc);
+        // a slow second G takes the gizmo off
+        keys(&mut a, "g");
+        a.g_at = Some(Instant::now() - std::time::Duration::from_secs(1));
+        keys(&mut a, "g");
+        assert!(a.gg.is_none() && a.tool.is_none());
+        // what is selected gets one gizmo together, and moves together
+        a.scene.objects.push(Object::new("other", Mesh::cube([1.0; 3], [2.0, 0.0, 0.0], "wood", "#8a5a36")));
+        a.sel = vec![0, 1];
+        keys(&mut a, "g");
+        assert_eq!(a.gg.as_ref().unwrap().objs, vec![0, 1]);
+        keys(&mut a, "gx2\n");
+        assert!((a.scene.objects[1].mesh.bounds().center[0] - 4.0).abs() < 1e-9 && (a.scene.objects[0].mesh.bounds().center[0] - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn materials_make_walls_frames_and_smooth_surfaces_and_q_edits_the_mesh_under_them() {
+        let mut a = one_cube();
+        a.command("/thick 10cm");
+        a.draw(100, 32);
+        assert!((crate::blade::measure(a.scene.objects[0].shown()) - 0.488).abs() < 1e-9);
+        assert_eq!(a.scene.objects[0].mesh.faces.len(), 6, "its own mesh stays");
+        // a face that is not there: the room is seen from outside, and in Q it can be taken and painted back
+        a.command("/mat none");
+        a.paint(false);
+        a.draw(100, 32);
+        let front = a.scene.objects[0].mesh.faces.iter().position(|f| f.mat.as_deref() == Some("∅")).expect("the front face is hidden");
+        assert!(a.aim_hit().unwrap().2[2] < 0.0, "the cross sees the back wall through it");
+        keys(&mut a, "q");
+        a.draw(100, 32);
+        a.pick_under();
+        assert_eq!(a.edit.as_ref().unwrap().sel.faces, vec![front]);
+        a.command("/mat wood");
+        keys(&mut a, ",");
+        assert_eq!(a.scene.objects[0].mesh.faces[front].mat.as_deref(), Some("wood"));
+        keys(&mut a, "u");
+        keys(&mut a, "U");
+        a.command("/frame");
+        a.draw(100, 32);
+        assert_eq!(a.scene.objects[0].shown().faces.len(), 96, "12 square beams, mitred");
+        a.command("/frame off");
+        a.command("/thick off");
+        a.command("/curve 1");
+        a.draw(100, 32);
+        assert!(a.scene.objects[0].shown().faces.len() == 384 && a.scene.objects[0].solid.is_some());
+        // sharp round the front face
+        keys(&mut a, "`");
+        assert_eq!(a.scene.objects[0].mesh.edges.iter().filter(|e| e.crease).count(), 4);
+        keys(&mut a, "í");
+        assert!(a.scene.objects[0].mesh.edges.is_empty());
+        // baked: plain faces that stay as they were seen
+        let seen = crate::blade::measure(a.scene.objects[0].shown());
+        a.command("/bake");
+        a.draw(100, 32);
+        assert!(a.scene.objects[0].solid.is_none());
+        assert!((crate::blade::measure(&a.scene.objects[0].mesh) - seen).abs() < 1e-9);
+        keys(&mut a, "u");
+        assert_eq!(a.scene.objects[0].mesh.faces.len(), 6);
+        a.command("/curve wide");
+        a.command("/thick wide");
+        assert_eq!(a.scene.material("wood").unwrap().thick, 0.0);
+    }
+
+    #[test]
+    fn rods_and_balls_in_q_and_points_merged() {
+        let mut a = one_cube();
+        a.command("/mat steel");
+        a.command("/thick 5cm");
+        keys(&mut a, "q");
+        a.draw(100, 32);
+        let ed = a.edit.as_mut().unwrap();
+        (ed.mode, ed.sel.lines) = (Mode::Lines, vec![(0, 1)]);
+        keys(&mut a, ",");
+        let ed = a.edit.as_mut().unwrap();
+        (ed.mode, ed.sel.lines, ed.sel.points) = (Mode::Points, vec![], vec![6]);
+        keys(&mut a, ",");
+        a.draw(100, 32);
+        let o = &a.scene.objects[0];
+        assert_eq!((o.mesh.edges.len(), o.mesh.points.len()), (1, 1));
+        assert!((o.shown().bounds().max[1] - 0.55).abs() < 1e-9);
+        keys(&mut a, ",");
+        assert!(a.scene.objects[0].mesh.points.is_empty(), "again: off");
+        // two points and F: a line of the material
+        a.edit.as_mut().unwrap().sel.points = vec![0, 6];
+        keys(&mut a, "f");
+        assert_eq!(a.scene.objects[0].mesh.edges.len(), 2);
+        // Shift+M: four corners into one, a pyramid
+        a.edit.as_mut().unwrap().sel.points = vec![4, 5, 6, 7];
+        keys(&mut a, "M");
+        let m = &a.scene.objects[0].mesh;
+        assert_eq!((m.positions.len(), m.faces.len()), (5, 5));
+        assert!(crate::blade::closed(m));
+        assert_eq!(m.edges.len(), 2);
+    }
+
+    #[test]
+    fn words_where_you_look_and_new_names() {
+        let mut a = one_cube();
+        a.mouse = None;
+        keys(&mut a, "nnHello\\nÁgi\n");
+        let o = a.scene.objects.last().unwrap().clone();
+        assert_eq!(a.scene.objects.len(), 2);
+        assert!(o.name.starts_with("text"));
+        let b = o.mesh.bounds();
+        assert!(b.center[0].abs() < 0.05 && (b.min[2] - 0.5).abs() < 1e-6, "in the middle, on the front face: {b:?}");
+        assert!(b.size()[1] > b.size()[2] * 3.0, "two lines, standing");
+        // other words, the same middle
+        a.target = Some(Tgt::Obj(1));
+        a.edit = Some(EditState { obj: 1, mode: Mode::Faces, sel: Sel::default(), back: (a.cam, None) });
+        a.command("/text HE");
+        let c = a.scene.objects[1].mesh.bounds().center;
+        assert!(c[0].abs() < 0.05 && c[1].abs() < 0.05, "{c:?}");
+        a.edit = None;
+        a.command("/rename sign");
+        assert_eq!(a.scene.objects[1].name, "sign");
+        a.command("/rename box");
+        assert_eq!(a.scene.objects[1].name, "box-2");
+        keys(&mut a, "u");
+        assert_eq!(a.scene.objects[1].name, "sign");
+        // a group is renamed as one
+        let mut g = grouped();
+        assert!(g.rename("table", "desk").is_ok());
+        assert_eq!(g.group_members("desk"), vec![1, 2]);
     }
 
     #[test]

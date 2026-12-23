@@ -55,8 +55,9 @@ impl Ground {
         let mut tris = vec![];
         let (mut x0, mut z0, mut x1, mut z1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
         for o in &scene.objects {
-            let p = &o.mesh.positions;
-            for f in &o.mesh.faces {
+            let o = o.shown();
+            let p = &o.positions;
+            for f in &o.faces {
                 for k in 1..f.v.len().saturating_sub(1) {
                     let (Some(&a), Some(&b), Some(&c)) = (p.get(f.v[0] as usize), p.get(f.v[k] as usize), p.get(f.v[k + 1] as usize)) else { continue };
                     let n = cross(sub(b, a), sub(c, a));
@@ -243,8 +244,8 @@ mod tests {
     fn slope() -> Scene {
         // a 200 m square road rising 1 m in every 10 m towards -z, and a wall standing on it
         let mut s = Scene::empty("slope");
-        let road = Mesh { positions: vec![[-100.0, -10.0, 100.0], [100.0, -10.0, 100.0], [100.0, 10.0, -100.0], [-100.0, 10.0, -100.0]], faces: vec![Face { v: vec![0, 1, 2, 3], ..Default::default() }] };
-        let wall = Mesh { positions: vec![[-5.0, 0.0, -20.0], [5.0, 0.0, -20.0], [5.0, 30.0, -20.0], [-5.0, 30.0, -20.0]], faces: vec![Face { v: vec![0, 1, 2, 3], ..Default::default() }] };
+        let road = Mesh { positions: vec![[-100.0, -10.0, 100.0], [100.0, -10.0, 100.0], [100.0, 10.0, -100.0], [-100.0, 10.0, -100.0]], faces: vec![Face { v: vec![0, 1, 2, 3], ..Default::default() }], ..Default::default() };
+        let wall = Mesh { positions: vec![[-5.0, 0.0, -20.0], [5.0, 0.0, -20.0], [5.0, 30.0, -20.0], [-5.0, 30.0, -20.0]], faces: vec![Face { v: vec![0, 1, 2, 3], ..Default::default() }], ..Default::default() };
         s.objects.push(Object::new("road", road));
         s.objects.push(Object::new("wall", wall));
         s

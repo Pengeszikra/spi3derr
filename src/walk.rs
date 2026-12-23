@@ -39,8 +39,8 @@ impl App {
         self.scene
             .objects
             .iter()
-            .filter(|o| !o.mesh.faces.is_empty())
-            .map(|o| o.mesh.bounds())
+            .filter(|o| !o.shown().faces.is_empty())
+            .map(|o| o.shown().bounds())
             .filter(|b| {
                 let s = b.size();
                 let (lo, hi) = (s[0].min(s[1]).min(s[2]), s[0].max(s[1]).max(s[2]));
@@ -66,19 +66,39 @@ impl App {
         self.cam.pitch = pitch.clamp(-89.0 * DEG, 89.0 * DEG);
     }
 
-    /// `/stand`, `. .`: down onto the surface below the eye, walking on from there.
+    /// `/walk`, `. .`: down onto the surface below the eye, walking on from there.
     pub fn stand(&mut self) {
+        if let Some((p, up, planet)) = self.stand_down() {
+            self.walk = Some(Walk { p, up, fall: 0.0, fwd: 0, side: 0 });
+            let on = if planet { "planet" } else { "ground" };
+            self.note(format!("walk: on the {on}, eyes {STAND_EYE} m up · W S A D walk (twice: run), Space stops · Esc ends it"));
+        }
+    }
+
+    /// `/stand`: down onto the surface below the eye to look round from there; the keys go on flying.
+    pub fn stand_look(&mut self) {
+        if self.stand_down().is_some() {
+            self.walk = None;
+            self.note(format!("stand: eyes {STAND_EYE} m up · /walk (. .) walks on from here"));
+        }
+    }
+
+    /// The eye down at a person's height over the surface below it: the feet, their up, and whether it is a planet.
+    fn stand_down(&mut self) -> Option<(V3, V3, bool)> {
         if self.car.is_some() {
-            return self.note("stand: you are in the car (Esc gets out)");
+            self.note("stand: you are in the car (Esc gets out)");
+            return None;
         }
         if self.edit.is_some() {
-            return self.note("stand: Q leaves the edit mode first");
+            self.note("stand: Q leaves the edit mode first");
+            return None;
         }
         let eye = self.cam.eye;
         let down = self.walk_down(eye);
         let planet = self.walk_planet();
         let Some((_, p, hn, _)) = ray_scene(&self.scene.objects, eye, down, &[], 1e9) else {
-            return self.note(if planet.is_some() { "stand: no surface toward the planet below the eye" } else { "stand: no ground below the eye" });
+            self.note(if planet.is_some() { "stand: no surface toward the planet below the eye" } else { "stand: no ground below the eye" });
+            return None;
         };
         let face_up = if dot(hn, down) < 0.0 { hn } else { mul(down, -1.0) };
         let up = if planet.is_some() { mul(down, -1.0) } else if face_up[1] > 0.5 { [0.0, 1.0, 0.0] } else { face_up };
@@ -98,9 +118,7 @@ impl App {
         }
         self.target = None;
         self.stand_cam(p, d, up);
-        self.walk = Some(Walk { p, up, fall: 0.0, fwd: 0, side: 0 });
-        let on = if planet.is_some() { "planet" } else { "ground" };
-        self.note(format!("walk: on the {on}, eyes {STAND_EYE} m up · W S A D walk (twice: run), Space stops · Esc ends it"));
+        Some((p, up, planet.is_some()))
     }
 
     pub fn walk_end(&mut self, note: bool) {

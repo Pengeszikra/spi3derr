@@ -130,8 +130,8 @@ pub fn glow_lights(scene: &Scene, pal: &HashMap<String, Material>, look: &Look) 
             continue;
         }
         let mut last: Option<(Option<&str>, Option<&str>, ([u8; 3], f64, f64))> = None;
-        let pos = &o.mesh.positions;
-        for f in &o.mesh.faces {
+        let pos = &o.shown().positions;
+        for f in &o.shown().faces {
             let key = (f.mat.as_deref(), f.color.as_deref());
             let (rgb, _, emit) = match last {
                 Some((m, c, v)) if (m, c) == key => v,
@@ -301,14 +301,14 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
     // the scene's size (the outline's depth step), from the objects' spheres gathered on the way (no second pass over the points)
     let (mut all_lo, mut all_hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for (oi, o) in scene.objects.iter().enumerate() {
-        let mut ns = Vec::with_capacity(o.mesh.faces.len());
+        let mut ns = Vec::with_capacity(o.shown().faces.len());
         if look.hidden.get(oi).copied().unwrap_or(false) {
             normals.push(ns);
             continue;
         }
         // a big scene in parts (a map in tiles): an object the camera cannot see, or one under half a pixel, is skipped
         // before any of its points are turned (its faces show no pixel, so nothing needs their normals)
-        let (bc, br) = sphere_of(&o.mesh.positions);
+        let (bc, br) = sphere_of(&o.shown().positions);
         if br >= 0.0 {
             for k in 0..3 {
                 all_lo[k] = all_lo[k].min(bc[k] - br);
@@ -319,14 +319,14 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
             normals.push(ns);
             continue;
         }
-        let pos = &o.mesh.positions;
+        let pos = &o.shown().positions;
         view_pts.clear();
         view_pts.extend(pos.iter().map(|p| cam.to_view(*p)));
         scr.clear();
         scr.extend(view_pts.iter().map(|q| (cam.cx + q[0] / q[2] * cam.k, cam.cy - q[1] / q[2] * cam.k, q[2])));
         let dim = look.active.is_some_and(|a| a != oi);
         let mode = if dim { 3 } else if look.picked.contains(&oi) { 2 } else if look.lit.contains(&oi) { 1 } else { 0 };
-        for (fi, f) in o.mesh.faces.iter().enumerate() {
+        for (fi, f) in o.shown().faces.iter().enumerate() {
             let n = newell_of(pos, &f.v);
             ns.push(n);
             if f.v.len() < 3 {
@@ -361,7 +361,7 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
                 }
             };
             let emit = emit * o.emit_k;
-            let sel = look.active == Some(oi) && look.faces.contains(&fi);
+            let sel = look.active == Some(oi) && !look.faces.is_empty() && usize::try_from(o.cage_face(fi as i32)).is_ok_and(|c| look.faces.contains(&c));
             let mut c = if special && mode == 0 && !sel {
                 let metal = f.mat.as_deref().and_then(|m| pal.get(m)).map(|m| m.metal).unwrap_or(0.0);
                 let g = if lights.is_empty() {

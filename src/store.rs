@@ -209,7 +209,7 @@ impl Store {
         }
         let mut sc = Scene::empty(name);
         sc.palette = palette.to_vec();
-        sc.objects = objects.iter().zip(meshes).map(|(o, m)| Object { name: o.name.clone(), mesh: m, extra: o.extra.clone(), ghost: false, emit_k: 1.0 }).collect();
+        sc.objects = objects.iter().zip(meshes).map(|(o, m)| Object { extra: o.extra.clone(), ..Object::new(&o.name, m) }).collect();
         let body = json::stringify(&Json::Arr(sc.objects.iter().map(|o| o.mesh.to_json()).collect()), false);
         let id = hash(&body);
         if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
@@ -277,7 +277,7 @@ impl Store {
             let sc = Scene::from_json(&j, e.file.as_deref().unwrap_or(&e.value))?;
             let mut meshes: Vec<Mesh> = sc.objects.iter().map(|o| o.mesh.clone()).collect();
             crate::edit::to_origin(&mut meshes);
-            let objs = sc.objects.into_iter().zip(meshes).map(|(o, m)| Object { mesh: m, ..o }).collect();
+            let objs = sc.objects.into_iter().zip(meshes).map(|(o, m)| Object { mesh: m, solid: None, ..o }).collect();
             (objs, sc.palette)
         } else {
             let d = self.dir.as_ref().ok_or("the store has no folder")?;

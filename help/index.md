@@ -37,9 +37,17 @@ Target the object under the cross; the next one
 
 Select an object; add / take one
 
-### G R S
+### G
+
+The gizmo on the model under the cross (the selection); again: off
+
+### G G, R, S
 
 Move, turn, size the selection
+
+### N N
+
+Text: words where you look
 
 ### , .
 

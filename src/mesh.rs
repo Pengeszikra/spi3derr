@@ -12,10 +12,94 @@ pub struct Face {
     pub extra: Vec<(String, Json)>,
 }
 
+/// An edge that is something by itself (the file's mesh.edges): a rod of its material, a sharp line of a curved surface
+/// (`crease`), a curve (`c`: its two control points).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EdgeEl {
+    pub v: [u32; 2],
+    pub mat: Option<String>,
+    pub color: Option<String>,
+    pub crease: bool,
+    pub c: Option<[u32; 2]>,
+    pub extra: Vec<(String, Json)>,
+}
+
+/// A point that is something by itself (mesh.points): a ball of its material.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PointEl {
+    pub v: u32,
+    pub mat: Option<String>,
+    pub color: Option<String>,
+    pub extra: Vec<(String, Json)>,
+}
+
+impl EdgeEl {
+    pub fn says_something(&self) -> bool {
+        self.mat.is_some() || self.crease || self.c.is_some() || !self.extra.is_empty()
+    }
+    fn from_json(j: &Json, n: u32) -> Option<EdgeEl> {
+        let pair = |j: &Json| -> Option<[u32; 2]> {
+            let a: Vec<u32> = j.arr().iter().filter_map(|i| i.num()).filter(|i| *i >= 0.0 && *i < n as f64).map(|i| i as u32).collect();
+            (j.arr().len() == 2 && a.len() == 2).then(|| [a[0], a[1]])
+        };
+        let mut e = EdgeEl { v: pair(j.get("v"))?, ..Default::default() };
+        for (k, x) in j.obj() {
+            match (k.as_str(), x) {
+                ("v", _) => {}
+                ("mat", Json::Str(s)) => e.mat = Some(s.clone()),
+                ("color", Json::Str(s)) => e.color = Some(s.clone()),
+                ("crease", Json::Bool(b)) => e.crease = *b,
+                ("c", c) if pair(c).is_some() => e.c = pair(c),
+                _ => e.extra.push((k.clone(), x.clone())),
+            }
+        }
+        Some(e)
+    }
+    fn to_json(&self) -> Json {
+        let two = |v: [u32; 2]| Json::Arr(v.iter().map(|&i| Json::Num(i as f64)).collect());
+        let mut kv = vec![("v".to_string(), two(self.v))];
+        kv.extend(self.mat.iter().map(|m| ("mat".to_string(), Json::str_of(m))));
+        kv.extend(self.color.iter().map(|m| ("color".to_string(), Json::str_of(m))));
+        if self.crease {
+            kv.push(("crease".into(), Json::Bool(true)));
+        }
+        kv.extend(self.c.iter().map(|&c| ("c".to_string(), two(c))));
+        kv.extend(self.extra.iter().cloned());
+        Json::Obj(kv)
+    }
+}
+
+impl PointEl {
+    fn from_json(j: &Json, n: u32) -> Option<PointEl> {
+        let v = j.get("v").num().filter(|i| *i >= 0.0 && *i < n as f64)? as u32;
+        let mut p = PointEl { v, ..Default::default() };
+        for (k, x) in j.obj() {
+            match (k.as_str(), x) {
+                ("v", _) => {}
+                ("mat", Json::Str(s)) => p.mat = Some(s.clone()),
+                ("color", Json::Str(s)) => p.color = Some(s.clone()),
+                _ => p.extra.push((k.clone(), x.clone())),
+            }
+        }
+        Some(p)
+    }
+    fn to_json(&self) -> Json {
+        let mut kv = vec![("v".to_string(), Json::Num(self.v as f64))];
+        kv.extend(self.mat.iter().map(|m| ("mat".to_string(), Json::str_of(m))));
+        kv.extend(self.color.iter().map(|m| ("color".to_string(), Json::str_of(m))));
+        kv.extend(self.extra.iter().cloned());
+        Json::Obj(kv)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     pub positions: Vec<V3>,
     pub faces: Vec<Face>,
+    pub edges: Vec<EdgeEl>,
+    pub points: Vec<PointEl>,
+    /// other keys of the mesh in the file (kept on save)
+    pub extra: Vec<(String, Json)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +168,29 @@ impl Mesh {
         for f in &other.faces {
             self.faces.push(Face { v: f.v.iter().map(|i| i + off).collect(), ..f.clone() });
         }
+        self.edges.extend(other.edges.iter().map(|e| EdgeEl { v: e.v.map(|i| i + off), c: e.c.map(|c| c.map(|i| i + off)), ..e.clone() }));
+        self.points.extend(other.points.iter().map(|p| PointEl { v: p.v + off, ..p.clone() }));
+    }
+
+    /// The edges and points of `from` that are still there when its points became `map` (u32::MAX or none: gone).
+    pub fn keep_elements(&mut self, from: &Mesh, map: impl Fn(u32) -> Option<u32>) {
+        let map = |i: u32| map(i).filter(|&k| k != u32::MAX);
+        let two = |v: [u32; 2]| Some([map(v[0])?, map(v[1])?]);
+        self.edges = from.edges.iter().filter_map(|e| Some(EdgeEl { v: two(e.v)?, c: match e.c { Some(c) => Some(two(c)?), None => None }, ..e.clone() })).collect();
+        self.points = from.points.iter().filter_map(|p| Some(PointEl { v: map(p.v)?, ..p.clone() })).collect();
+        self.extra = from.extra.clone();
+    }
+
+    /// The names of the materials it uses, its edges' and points' too (each once).
+    pub fn materials(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = vec![];
+        let all = self.faces.iter().map(|f| &f.mat).chain(self.edges.iter().map(|e| &e.mat)).chain(self.points.iter().map(|p| &p.mat));
+        for m in all.filter_map(|m| m.as_deref()) {
+            if out.last() != Some(&m) && !out.contains(&m) {
+                out.push(m);
+            }
+        }
+        out
     }
 
     /// A box `size` big centred on `at`, every face in `mat` (with `color` as its fallback).
@@ -93,7 +200,7 @@ impl Mesh {
         let positions = vec![p(-1., -1., -1.), p(1., -1., -1.), p(1., 1., -1.), p(-1., 1., -1.), p(-1., -1., 1.), p(1., -1., 1.), p(1., 1., 1.), p(-1., 1., 1.)];
         let quads = [[4, 5, 6, 7], [1, 0, 3, 2], [1, 2, 6, 5], [0, 4, 7, 3], [3, 7, 6, 2], [0, 1, 5, 4]];
         let faces = quads.iter().map(|q| Face { v: q.to_vec(), mat: Some(mat.into()), color: Some(color.into()), extra: vec![] }).collect();
-        Mesh { positions, faces }
+        Mesh { positions, faces, ..Default::default() }
     }
 
     /// A prism from a convex footprint [[x, z]…] on y = `y`, `height` tall (top, bottom, then a quad per edge).
@@ -115,7 +222,7 @@ impl Mesh {
         for i in 0..n32 {
             faces.push(face(vec![i, (i + 1) % n32, n32 + (i + 1) % n32, n32 + i]));
         }
-        Mesh { positions, faces }
+        Mesh { positions, faces, ..Default::default() }
     }
 
     pub fn from_json(j: &Json) -> Option<Mesh> {
@@ -156,7 +263,7 @@ impl Mesh {
                 let extra = fx.get(&key).obj().to_vec();
                 faces.push(Face { v, mat, color, extra });
             }
-            return Some(Mesh { positions, faces });
+            return Some(Mesh { positions, faces, ..Default::default() }.with_rest(j, &["pos", "faces", "mats", "faceMats", "faceColors", "faceExtra"]));
         }
         let positions: Vec<V3> = j.get("positions").arr().iter().filter_map(|p| p.vec3()).collect();
         if positions.is_empty() {
@@ -180,7 +287,27 @@ impl Mesh {
             }
             faces.push(face);
         }
-        Some(Mesh { positions, faces })
+        Some(Mesh { positions, faces, ..Default::default() }.with_rest(j, &["positions", "faces"]))
+    }
+
+    /// The mesh's other keys: its edges and points, and what this program does not know (kept as it is).
+    fn with_rest(mut self, j: &Json, known: &[&str]) -> Mesh {
+        let n = self.positions.len() as u32;
+        self.edges = j.get("edges").arr().iter().filter_map(|e| EdgeEl::from_json(e, n)).collect();
+        self.points = j.get("points").arr().iter().filter_map(|p| PointEl::from_json(p, n)).collect();
+        self.extra = j.obj().iter().filter(|(k, _)| !known.contains(&k.as_str()) && k != "edges" && k != "points").cloned().collect();
+        self
+    }
+    fn rest_json(&self) -> Vec<(&str, Json)> {
+        let mut kv = vec![];
+        if !self.edges.is_empty() {
+            kv.push(("edges", Json::Arr(self.edges.iter().map(|e| e.to_json()).collect())));
+        }
+        if !self.points.is_empty() {
+            kv.push(("points", Json::Arr(self.points.iter().map(|p| p.to_json()).collect())));
+        }
+        kv.extend(self.extra.iter().map(|(k, x)| (k.as_str(), x.clone())));
+        kv
     }
 
     /// v3 (as spider-paint writes it): each material once, faces as index lists, the points rounded to about a millionth of
@@ -245,6 +372,7 @@ impl Mesh {
         if !fx.is_empty() {
             kv.push(("faceExtra", Json::Obj(fx)));
         }
+        kv.extend(self.rest_json());
         Json::obj_from(kv)
     }
 
@@ -266,7 +394,9 @@ impl Mesh {
                 })
                 .collect(),
         );
-        Json::obj_from(vec![("positions", positions), ("faces", faces)])
+        let mut kv = vec![("positions", positions), ("faces", faces)];
+        kv.extend(self.rest_json());
+        Json::obj_from(kv)
     }
 }
 
@@ -298,6 +428,10 @@ pub fn instantiate(proto: &Mesh, at: V3, scale: &Json, rot: Option<[f64; 2]>, ma
             }
         }
     }
+    let ends = proto.edges.iter().flat_map(|e| e.v.into_iter().chain(e.c.into_iter().flatten()).map(move |i| (i, &e.mat)));
+    for (i, mat) in ends.chain(proto.points.iter().map(|p| (p.v, &p.mat))) {
+        slot[i as usize].get_or_insert(mat.as_deref().unwrap_or(""));
+    }
     let size = |s: &str| -> f64 {
         match scale {
             Json::Num(k) => *k,
@@ -321,17 +455,12 @@ pub fn instantiate(proto: &Mesh, at: V3, scale: &Json, rot: Option<[f64; 2]>, ma
             [x + at[0], y + at[1], z + at[2]]
         })
         .collect();
-    let faces = proto
-        .faces
-        .iter()
-        .map(|f| Face {
-            v: f.v.clone(),
-            mat: f.mat.as_ref().map(|m| mats.get(m).str().map(String::from).unwrap_or_else(|| m.clone())),
-            color: color.map(String::from).or_else(|| f.color.clone()),
-            extra: vec![],
-        })
-        .collect();
-    Mesh { positions, faces }
+    let mat = |m: &Option<String>| m.as_ref().map(|m| mats.get(m).str().map(String::from).unwrap_or_else(|| m.clone()));
+    let tint = |c: &Option<String>| color.map(String::from).or_else(|| c.clone());
+    let faces = proto.faces.iter().map(|f| Face { v: f.v.clone(), mat: mat(&f.mat), color: tint(&f.color), extra: vec![] }).collect();
+    let edges = proto.edges.iter().map(|e| EdgeEl { mat: mat(&e.mat), color: tint(&e.color), ..e.clone() }).collect();
+    let points = proto.points.iter().map(|p| PointEl { mat: mat(&p.mat), color: tint(&p.color), ..p.clone() }).collect();
+    Mesh { positions, faces, edges, points, extra: vec![] }
 }
 
 #[cfg(test)]

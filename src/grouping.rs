@@ -55,7 +55,7 @@ impl App {
         let mut all: Option<Bounds> = None;
         for &j in objs {
             let Some(o) = self.scene.objects.get(j).filter(|o| !o.mesh.positions.is_empty()) else { continue };
-            let b = o.mesh.bounds();
+            let b = o.shown().bounds();
             all = Some(match all {
                 Some(a) => Bounds::union(&a, &b),
                 None => b,

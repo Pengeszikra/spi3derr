@@ -440,7 +440,9 @@ pub fn bevel(mesh: &Mesh, lines: &[(u32, u32)], width: f64, segments: usize) -> 
             *i = remap[*i as usize];
         }
     }
-    Ok(Beveled { mesh: Mesh { positions, faces }, width: w, lines: beveled.len() })
+    let mut out = Mesh { positions, faces, ..Default::default() };
+    out.keep_elements(mesh, |i| remap.get(i as usize).copied());
+    Ok(Beveled { mesh: out, width: w, lines: beveled.len() })
 }
 
 #[cfg(test)]
@@ -453,7 +455,7 @@ mod tests {
     fn cube() -> Mesh {
         let p = [[-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.], [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]];
         let f = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
-        Mesh { positions: p.to_vec(), faces: f.iter().map(|v| face(v)).collect() }
+        Mesh { positions: p.to_vec(), faces: f.iter().map(|v| face(v)).collect(), ..Default::default() }
     }
     fn normal(m: &Mesh, f: &Face) -> V3 {
         norm(newell(&m.face_points(f)))
@@ -477,7 +479,7 @@ mod tests {
             faces.push(face(&[f.v[j], f.v[(j + 1) % k], top[(j + 1) % k], top[j]]));
         }
         faces[fi] = face(&top);
-        Mesh { positions: p, faces }
+        Mesh { positions: p, faces, ..Default::default() }
     }
     fn prism(poly: &[[f64; 2]]) -> Mesh {
         let n = poly.len();
@@ -488,7 +490,7 @@ mod tests {
         for i in 0..nn {
             f.push(face(&[i, (i + 1) % nn, nn + (i + 1) % nn, nn + i]));
         }
-        Mesh { positions: p, faces: f }
+        Mesh { positions: p, faces: f, ..Default::default() }
     }
     /// closed (every line once each way), outside-out (positive volume), every face flat and with area
     fn check(m: &Mesh) -> Result<(), String> {

@@ -16,11 +16,41 @@ pub struct Material {
     pub alpha: f64,
     pub emit: f64,
     pub soft: f64,
+    /// what it makes of a mesh (thick.rs): a wall / a rod this thick (metres; 0: none), a frame of beams, one melted body
+    pub thick: f64,
+    pub frame: bool,
+    pub organic: bool,
+    pub blend: f64,
+    /// its faces are the cage of a smooth surface (spline.rs): how strongly, and about how many segments a cage edge
+    pub curve: f64,
+    pub curve_res: f64,
+    /// other keys of the material in the file (plot, url, base…), kept on save
+    pub extra: Vec<(String, Json)>,
 }
+
+const MAT_KEYS: [&str; 13] = ["name", "color", "metal", "rough", "alpha", "emit", "soft", "thick", "frame", "organic", "blend", "curve", "curveRes"];
+/// The scene file's keys this program reads (any other is kept as it is: spots, demo…).
+const TOP_KEYS: [&str; 12] = ["format", "version", "name", "view", "palette", "objects", "prototypes", "unit", "vvSketch", "metadata", "start", "vehicle"];
 
 impl Material {
     pub fn new(name: &str, color: &str, metal: f64, rough: f64, alpha: f64, emit: f64) -> Material {
-        Material { name: name.into(), color: color.into(), metal, rough, alpha, emit, soft: 0.0 }
+        Material { name: name.into(), color: color.into(), metal, rough, alpha, emit, soft: 0.0, thick: 0.0, frame: false, organic: false, blend: 0.5, curve: 0.0, curve_res: 8.0, extra: vec![] }
+    }
+    /// Does it make something else of a mesh than its thin faces?
+    pub fn derives(&self) -> bool {
+        self.thick > 0.0 || self.curve > 0.0
+    }
+    /// its shape in words ("frame 2 cm · curve 0.5"; "" for a plain one)
+    pub fn shape_text(&self) -> String {
+        let mut v = vec![];
+        if self.thick > 0.0 {
+            let t = crate::thick::length_text(self.thick);
+            v.push(if self.organic { format!("organic {t}, blend {}", json::num(self.blend)) } else if self.frame { format!("frame {t}") } else { format!("thick {t}") });
+        }
+        if self.curve > 0.0 {
+            v.push(format!("curve {} res {}", json::num(self.curve), json::num(self.curve_res)));
+        }
+        v.join(" · ")
     }
     pub fn rgb(&self) -> [u8; 3] {
         hex_rgb(&self.color)
@@ -35,6 +65,13 @@ impl Material {
             alpha: j.get("alpha").f(1.0).clamp(0.0, 1.0),
             emit: j.get("emit").f(0.0).clamp(0.0, 5.0),
             soft: j.get("soft").f(0.0).clamp(0.0, 1.0),
+            thick: j.get("thick").num().filter(|t| t.is_finite()).unwrap_or(0.0).max(0.0),
+            frame: j.get("frame").bool().unwrap_or(false),
+            organic: j.get("organic").bool().unwrap_or(false),
+            blend: j.get("blend").f(0.5).clamp(0.0, 1.0),
+            curve: j.get("curve").f(0.0).clamp(0.0, 1.0),
+            curve_res: j.get("curveRes").f(8.0).clamp(2.0, 64.0),
+            extra: j.obj().iter().filter(|(k, _)| !MAT_KEYS.contains(&k.as_str())).cloned().collect(),
         })
     }
     pub fn to_json(&self) -> Json {
@@ -42,6 +79,19 @@ impl Material {
         if self.soft > 0.0 {
             kv.push(("soft", Json::Num(self.soft)));
         }
+        if self.thick > 0.0 {
+            kv.push(("thick", Json::Num(self.thick)));
+        }
+        if self.frame {
+            kv.push(("frame", Json::Bool(true)));
+        }
+        if self.organic {
+            kv.extend([("organic", Json::Bool(true)), ("blend", Json::Num(self.blend))]);
+        }
+        if self.curve > 0.0 {
+            kv.extend([("curve", Json::Num(self.curve)), ("curveRes", Json::Num(self.curve_res))]);
+        }
+        kv.extend(self.extra.iter().map(|(k, x)| (k.as_str(), x.clone())));
         Json::obj_from(kv)
     }
 }
@@ -89,11 +139,24 @@ pub struct Object {
     pub ghost: bool,
     /// a story's emission channel: its emitting faces glow this much (pulsing lamps; 1 otherwise, not saved)
     pub emit_k: f64,
+    /// what its materials make of the mesh (thick.rs), when that is something else than the mesh: Scene::derive keeps it
+    pub solid: Option<std::sync::Arc<crate::thick::Solid>>,
 }
 
 impl Object {
     pub fn new(name: &str, mesh: Mesh) -> Object {
-        Object { name: name.into(), mesh, extra: vec![], ghost: false, emit_k: 1.0 }
+        Object { name: name.into(), mesh, extra: vec![], ghost: false, emit_k: 1.0, solid: None }
+    }
+    /// The mesh as it is seen: made solid by its materials, or its own.
+    pub fn shown(&self) -> &Mesh {
+        self.solid.as_ref().map(|s| &s.mesh).unwrap_or(&self.mesh)
+    }
+    /// The face of its own mesh a seen face came from (-1: none), or an edge or a point of it (-2 - k: edges, then points).
+    pub fn cage_face(&self, seen: i32) -> i32 {
+        match &self.solid {
+            Some(s) if seen >= 0 => s.src.get(seen as usize).copied().unwrap_or(-1),
+            _ => seen,
+        }
     }
     /// /lock: it cannot be deleted, moved or edited (only painted); saved with the scene ("locked": true, as Spider Paint's)
     pub fn locked(&self) -> bool {
@@ -170,6 +233,8 @@ pub struct Scene {
     pub story: Option<std::sync::Arc<crate::story::Story>>,
     /// Spider Paint's `vvSketch`: the VV strokes and what they lie on (the app reads it into its sketch, and writes it back)
     pub vv_sketch: Option<Json>,
+    /// the file's other keys (Spider Paint's spots, demo…), kept on save
+    pub extra: Vec<(String, Json)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,7 +260,7 @@ impl SceneCam {
 
 impl Scene {
     pub fn empty(name: &str) -> Scene {
-        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None, light: true, glow: false, background: None, fog: 0.0, edges: None, cam: None, metadata: None, unit: None, story: None, vv_sketch: None }
+        Scene { name: name.into(), palette: builtin_materials(), objects: vec![], sky: None, file: None, light: true, glow: false, background: None, fog: 0.0, edges: None, cam: None, metadata: None, unit: None, story: None, vv_sketch: None, extra: vec![] }
     }
     /// A map scene, in metres (its file says `unit: "m"`, or its metadata `units: metres`, as an /area or OpenStreetMap
     /// scene): its speeds read in km/h, its distances in m and km.
@@ -216,13 +281,29 @@ impl Scene {
             if o.mesh.positions.is_empty() {
                 continue;
             }
-            let ob = o.mesh.bounds();
+            let ob = o.shown().bounds();
             b = Some(match b {
                 None => ob,
                 Some(a) => Bounds::union(&a, &ob),
             });
         }
         b.unwrap_or(Bounds { min: [-1.0; 3], max: [1.0; 3], center: [0.0; 3], radius: 1.7 })
+    }
+    /// Works out what the materials make of each object (walls, frames, rods, smooth surfaces: thick.rs), where something has
+    /// changed since. `light`: the objects being dragged get a coarser one.
+    pub fn derive(&mut self, light: &[usize]) {
+        let pal = crate::thick::pal_of(&self.palette);
+        for (i, o) in self.objects.iter_mut().enumerate() {
+            if !crate::thick::needs(&o.mesh, &pal) {
+                o.solid = None;
+                continue;
+            }
+            let budget = if light.contains(&i) { crate::spline::DRAG_BUDGET } else { crate::spline::FACE_BUDGET };
+            let key = crate::thick::key_of(&o.mesh, &pal, budget);
+            if o.solid.as_ref().is_none_or(|s| s.key != key) {
+                o.solid = crate::thick::solid(&o.mesh, &pal, budget).map(|(mesh, src)| std::sync::Arc::new(crate::thick::Solid { mesh, src, key }));
+            }
+        }
     }
     pub fn face_count(&self) -> usize {
         self.objects.iter().map(|o| o.mesh.faces.len()).sum()
@@ -278,8 +359,9 @@ impl Scene {
             }),
             _ => None,
         };
+        let extra: Vec<(String, Json)> = s.obj().iter().filter(|(k, _)| !TOP_KEYS.contains(&k.as_str())).cloned().collect();
         if starship {
-            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow, background, fog, edges, cam, metadata: match s.get("metadata") { m @ Json::Obj(_) => Some(m.clone()), _ => None }, unit: s.get("unit").str().map(String::from), story: None, vv_sketch: match s.get("vvSketch") { j @ Json::Obj(_) => Some(j.clone()), _ => None } });
+            return Ok(Scene { name, palette: palette.clone(), objects: vec![], sky: Some(load_sky(s, &palette)), file: Some(file.into()), light, glow, background, fog, edges, cam, metadata: match s.get("metadata") { m @ Json::Obj(_) => Some(m.clone()), _ => None }, unit: s.get("unit").str().map(String::from), story: None, vv_sketch: match s.get("vvSketch") { j @ Json::Obj(_) => Some(j.clone()), _ => None }, extra });
         }
         // (a v3 file's faces get their material's colour from the palette)
         let colors: HashMap<String, String> = palette.iter().map(|m| (m.name.clone(), m.color.clone())).collect();
@@ -302,9 +384,9 @@ impl Scene {
             let Some(mesh) = mesh else { continue };
             let extra = o.obj().iter().filter(|(k, _)| !matches!(k.as_str(), "name" | "mesh" | "proto" | "at" | "scale" | "rot" | "mats" | "color")).cloned().collect();
             let name = o.get("name").str().map(String::from).unwrap_or_else(|| format!("object {}", n + 1));
-            objects.push(Object { name, mesh, extra, ghost: false, emit_k: 1.0 });
+            objects.push(Object { name, mesh, extra, ghost: false, emit_k: 1.0, solid: None });
         }
-        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()), light, glow, background, fog, edges, cam, metadata: match s.get("metadata") { m @ Json::Obj(_) => Some(m.clone()), _ => None }, unit: s.get("unit").str().map(String::from), story: None, vv_sketch: match s.get("vvSketch") { j @ Json::Obj(_) => Some(j.clone()), _ => None } })
+        Ok(Scene { name, palette, objects, sky: None, file: Some(file.into()), light, glow, background, fog, edges, cam, metadata: match s.get("metadata") { m @ Json::Obj(_) => Some(m.clone()), _ => None }, unit: s.get("unit").str().map(String::from), story: None, vv_sketch: match s.get("vvSketch") { j @ Json::Obj(_) => Some(j.clone()), _ => None }, extra })
     }
 
     pub fn load(path: &str) -> Result<Scene, String> {
@@ -317,11 +399,9 @@ impl Scene {
     pub fn to_json(&self) -> Json {
         let mut used: Vec<&str> = vec![];
         for o in &self.objects {
-            for f in &o.mesh.faces {
-                if let Some(m) = f.mat.as_deref() {
-                    if !used.contains(&m) {
-                        used.push(m);
-                    }
+            for m in o.mesh.materials() {
+                if !used.contains(&m) {
+                    used.push(m);
                 }
             }
         }
@@ -364,6 +444,7 @@ impl Scene {
         if let Some(m) = &self.metadata {
             top.push(("metadata", m.clone()));
         }
+        top.extend(self.extra.iter().map(|(k, x)| (k.as_str(), x.clone())));
         Json::obj_from(top)
     }
 
@@ -461,6 +542,32 @@ mod tests {
         assert!(m.get("positions").is_null() && !m.get("pos").is_null());
         let back = Scene::from_json(&json::parse(&json::stringify(&j, true)).unwrap(), "x").unwrap();
         assert_eq!(back.objects[0].mesh.faces, ball.faces);
+    }
+
+    #[test]
+    fn what_a_newer_file_says_is_kept() {
+        let src = r##"{"format":"3draft-scene","version":3,"name":"t","spots":[{"name":"door"}],"palette":[
+            {"name":"wall","color":"#dddddd","metal":0,"rough":0.9,"alpha":1,"emit":0,"thick":0.1,"plot":"sin"},
+            {"name":"clay","color":"#c98d6b","metal":0,"rough":0.9,"alpha":1,"emit":0,"thick":0.05,"organic":true,"blend":0.6},
+            {"name":"smooth","color":"#ffffff","metal":0,"rough":0.9,"alpha":1,"emit":0,"curve":0.7,"curveRes":16}],
+            "objects":[{"name":"o","text":"hi","mesh":{"pos":[0,0,0,1,0,0,1,1,0,0,1,0],"faces":[[0,1,2,3]],"mats":["wall"],"faceMats":[0,1],
+            "edges":[{"v":[0,1],"mat":"clay"},{"v":[1,2],"crease":true},{"v":[2,3],"c":[0,1],"odd":7}],"points":[{"v":3,"mat":"smooth"}],"own":[1]}}]}"##;
+        let j = json::parse(src).unwrap();
+        let mut sc = Scene::from_json(&j, "t").unwrap();
+        assert_eq!(sc.material("clay").unwrap().blend, 0.6);
+        assert_eq!(sc.objects[0].mesh.edges.len(), 3);
+        sc.derive(&[]);
+        let back = sc.to_json();
+        for k in ["edges", "points", "own", "faces", "pos"] {
+            assert_eq!(back.get("objects").at(0).get("mesh").get(k), j.get("objects").at(0).get("mesh").get(k), "{k}");
+        }
+        assert_eq!(back.get("spots"), j.get("spots"));
+        assert_eq!(back.get("palette").arr().len(), 3, "an edge's and a point's material too");
+        for (a, b) in back.get("palette").arr().iter().zip(j.get("palette").arr()) {
+            for (k, x) in b.obj() {
+                assert_eq!(a.get(k), x, "{k}");
+            }
+        }
     }
 
     use super::*;

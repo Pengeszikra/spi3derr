@@ -162,7 +162,7 @@ pub fn to_native(model: &Model, prefix: &str, textures: &HashMap<String, Png>, s
         faces_n += faces.len();
         verts_n += positions.len();
         let positions = positions.iter().map(|q| [r5((q[0] - foot[0]) * s), r5((q[1] - foot[1]) * s), r5((q[2] - foot[2]) * s)]).collect();
-        out.push((name, Mesh { positions, faces }));
+        out.push((name, Mesh { positions, faces, ..Default::default() }));
     }
     Ok(Native {
         palette: used.into_iter().map(|(_, m)| m).collect(),

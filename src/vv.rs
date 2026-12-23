@@ -1320,7 +1320,7 @@ pub fn extrude_patch(mesh: &Mesh, mode: ExtrudeMode, distance: f64, direction: V
         }
         faces.push(with(&mesh.faces[fi], wall));
     }
-    Mesh { positions, faces }
+    Mesh { positions, faces, ..Default::default() }
 }
 
 // ---------------------------------------------------------------- the whole way
@@ -1385,7 +1385,7 @@ pub fn vv_fill(surface: Surface, strokes: &[Vec<V3>], at: V3, tolerance: f64, ga
             if up != 0.0 { add(p, mul(chart.normal(p), up)) } else { p }
         })
         .collect();
-    let mut mesh = Mesh { positions, faces: fill.quads.iter().map(|q| Face { v: q.map(|i| i as u32).to_vec(), mat: mat.clone(), ..Default::default() }).collect() };
+    let mut mesh = Mesh { positions, faces: fill.quads.iter().map(|q| Face { v: q.map(|i| i as u32).to_vec(), mat: mat.clone(), ..Default::default() }).collect(), ..Default::default() };
     let normal_at = |p: V3| chart.normal(p);
     let mut check = check_quads(&mesh, Some(&normal_at));
     if let Some(e) = extrude.filter(|e| e.distance != 0.0) {

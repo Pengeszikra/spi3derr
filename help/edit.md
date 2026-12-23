@@ -45,7 +45,22 @@ Enter or a click keeps it, Esc takes it back
 
 ### F
 
-Fill: the selected points (1) or the points of the selected lines (2) become a new face, facing away from the object
+Fill: the selected points (1) or the points of the selected lines (2) become a new face, facing away from the object. **Two** points: a line of the chosen material between them
+
+### , (comma)
+
+The chosen material (P) on what is picked, or under the cross: faces are painted; lines become **rods** and points
+**balls** when the material has a thickness (`/thick 2cm`), thin lines and dots without one. Again: taken off lines and
+points. See [Building](building.md)
+
+### ` (í)
+
+The picked lines (the lines between the picked points, the outline of the picked faces) are **sharp** in a smooth surface
+(`/curve`); again: smooth
+
+### Shift+M
+
+Merge: the picked points become one, in their middle
 
 ### N
 
@@ -69,3 +84,6 @@ Clear the selection; with nothing selected: leave
 Undo
 
 Changing between 1, 2 and 3 keeps the selection as points where it can (faces and lines become their points).
+
+When the object's material makes something else of the mesh (walls, a frame, a smooth surface), Q edits the mesh under it:
+in faces mode its lines show thin, and a click takes the mesh's face, also one that is not there (∅).

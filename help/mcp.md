@@ -65,7 +65,21 @@ A box in metres, standing on `foot` (default the origin) or around `center`; `co
 
 ### `add_mesh`
 
-An object from `positions` and `faces` (convex, counter-clockwise seen from outside)
+An object from `positions` and `faces` (convex, counter-clockwise seen from outside; `{v, mat, color}` for a face's own material, "∅": not there), with
+`edges` (`{v: [i, j], mat, crease}`: rods) and `points` (`{v: i, mat}`: balls) of a thick material
+
+### `material`
+
+Make or change a material: `color`, `metal`, `rough`, `alpha`, `emit`, `soft`, and what it makes of the mesh: `thick`
+(metres or "2cm"), `frame`, `organic` + `blend`, `curve` + `curve_res` (see [Building](building.md))
+
+### `add_text`
+
+`text` as solid letters: `at` (the middle), `height`, `rotate_y`, `lying`, `mat` or `color`
+
+### `rename`, `bake`
+
+Another name for an object or a group (`name`, `to`); what the materials make of it as plain faces
 
 ### `group`, `ungroup`
 

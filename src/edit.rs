@@ -66,7 +66,53 @@ pub fn lines(m: &Mesh) -> Vec<(u32, u32)> {
             }
         }
     }
+    // (an edge that is something by itself, with no face at it)
+    out.extend(m.edges.iter().map(|e| line_key(e.v[0], e.v[1])).filter(|k| k.0 != k.1 && seen.insert(*k)));
     out
+}
+
+/// The lines a selection names: the lines themselves, those between the points, the outline of the faces.
+pub fn lines_of(m: &Mesh, mode: Mode, s: &Sel) -> Vec<(u32, u32)> {
+    match mode {
+        Mode::Lines => s.lines.clone(),
+        Mode::Points => lines(m).into_iter().filter(|l| s.points.contains(&l.0) && s.points.contains(&l.1)).collect(),
+        Mode::Faces => {
+            let mut c: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+            for f in s.faces.iter().filter_map(|&f| m.faces.get(f)) {
+                for k in 0..f.v.len() {
+                    *c.entry(line_key(f.v[k], f.v[(k + 1) % f.v.len()])).or_default() += 1;
+                }
+            }
+            let mut v: Vec<(u32, u32)> = c.into_iter().filter(|x| x.1 == 1).map(|x| x.0).collect();
+            v.sort();
+            v
+        }
+    }
+}
+
+/// The face of a mesh a ray meets first (seen from either side).
+pub fn face_under(m: &Mesh, o: V3, d: V3) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for (fi, f) in m.faces.iter().enumerate() {
+        for k in 1..f.v.len().saturating_sub(1) {
+            let [a, b, c] = [f.v[0], f.v[k], f.v[k + 1]].map(|i| m.positions[i as usize]);
+            let (e1, e2) = (sub(b, a), sub(c, a));
+            let h = cross(d, e2);
+            let det = dot(e1, h);
+            if det.abs() < 1e-14 {
+                continue;
+            }
+            let s = sub(o, a);
+            let u = dot(s, h) / det;
+            let q = cross(s, e1);
+            let v = dot(d, q) / det;
+            let t = dot(e2, q) / det;
+            if u >= -1e-9 && v >= -1e-9 && u + v <= 1.0 + 1e-9 && t > 1e-9 && best.is_none_or(|b| t < b.1) {
+                best = Some((fi, t));
+            }
+        }
+    }
+    best.map(|b| b.0)
 }
 
 /// The points a selection moves.
@@ -89,13 +135,21 @@ pub fn select_all(m: &Mesh, mode: Mode) -> Sel {
     }
 }
 
-/// Points nobody uses go, the faces' indices follow.
+/// Points nobody uses go, the indices of the faces, the edges and the points follow (a sharp line with no face at it goes).
 pub fn compact(m: &mut Mesh) {
     let mut used = vec![false; m.positions.len()];
     for f in &m.faces {
         for &i in &f.v {
             used[i as usize] = true;
         }
+    }
+    for e in m.edges.iter().filter(|e| e.mat.is_some() || e.c.is_some()) {
+        for i in e.v.into_iter().chain(e.c.into_iter().flatten()) {
+            used[i as usize] = true;
+        }
+    }
+    for p in &m.points {
+        used[p.v as usize] = true;
     }
     let mut map = vec![u32::MAX; m.positions.len()];
     let mut pos = vec![];
@@ -111,6 +165,38 @@ pub fn compact(m: &mut Mesh) {
             *i = map[*i as usize];
         }
     }
+    let was = Mesh { edges: std::mem::take(&mut m.edges), points: std::mem::take(&mut m.points), extra: std::mem::take(&mut m.extra), ..Default::default() };
+    m.keep_elements(&was, |i| map.get(i as usize).copied());
+}
+
+/// Shift+M in the edit mode: the points (of the lines, the faces) become one in their middle; a face left with fewer than
+/// three corners goes. How many points went.
+pub fn merge(m: &mut Mesh, pts: &[u32]) -> usize {
+    if pts.len() < 2 {
+        return 0;
+    }
+    let mid = center_of(&pts.iter().map(|&i| m.positions[i as usize]).collect::<Vec<_>>());
+    let to = pts[0];
+    m.positions[to as usize] = mid;
+    let map = |i: u32| if pts.contains(&i) { to } else { i };
+    for f in &mut m.faces {
+        for i in &mut f.v {
+            *i = map(*i);
+        }
+        f.v.dedup();
+        while f.v.len() > 1 && f.v.first() == f.v.last() {
+            f.v.pop();
+        }
+    }
+    m.faces.retain(|f| f.v.len() > 2);
+    let was = Mesh { edges: std::mem::take(&mut m.edges), points: std::mem::take(&mut m.points), extra: std::mem::take(&mut m.extra), ..Default::default() };
+    m.keep_elements(&was, |i| Some(map(i)));
+    let mut seen = std::collections::HashSet::new();
+    m.edges.retain(|e| e.v[0] != e.v[1] && seen.insert(line_key(e.v[0], e.v[1])));
+    let mut seen = std::collections::HashSet::new();
+    m.points.retain(|p| seen.insert(p.v));
+    compact(m);
+    pts.len() - 1
 }
 
 /// Shift+X in the edit mode: a point with the faces that use it, a line with the faces on it, a face alone.
@@ -130,8 +216,19 @@ pub fn delete(m: &mut Mesh, mode: Mode, s: &Sel) -> usize {
         k += 1;
         !gone
     });
+    let els = m.edges.len() + m.points.len();
+    match mode {
+        Mode::Points => {
+            let p = &s.points;
+            m.edges.retain(|e| !e.v.iter().chain(e.c.iter().flatten()).any(|i| p.contains(i)));
+            m.points.retain(|q| !p.contains(&q.v));
+        }
+        Mode::Lines => m.edges.retain(|e| !s.lines.contains(&line_key(e.v[0], e.v[1]))),
+        Mode::Faces => {}
+    }
+    let els = els - m.edges.len() - m.points.len();
     compact(m);
-    before - m.faces.len()
+    before - m.faces.len() + els
 }
 
 /// E on faces: the selected faces are pushed off the mesh on new points, a wall joins them to where they were (the
@@ -216,6 +313,18 @@ pub fn extrude_pairs(m: &mut Mesh, faces: &[usize]) -> (Vec<(u32, u32)>, V3) {
     for &fi in faces {
         for i in &mut m.faces[fi].v {
             *i = map[i];
+        }
+    }
+    // (an edge or a point inside the region goes out with it)
+    for e in &mut m.edges {
+        if count.get(&line_key(e.v[0], e.v[1])).is_some_and(|n| *n > 1) {
+            e.v = e.v.map(|i| map[&i]);
+        }
+    }
+    let left: std::collections::HashSet<u32> = m.faces.iter().enumerate().filter(|(i, _)| !faces.contains(i)).flat_map(|(_, f)| f.v.iter().copied()).chain(walls.iter().flat_map(|w| [w.0, w.1])).collect();
+    for p in &mut m.points {
+        if let Some(&n) = map.get(&p.v).filter(|_| !left.contains(&p.v)) {
+            p.v = n;
         }
     }
     // a wall face keeps the winding of the face it came from: (a, b) along it, so (b, a, a', b') looks outward

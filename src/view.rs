@@ -229,6 +229,7 @@ impl App {
     /// The whole screen for a terminal `cols` × `rows`.
     pub fn draw(&mut self, cols: usize, rows: usize) -> Grid {
         self.size = (cols, rows);
+        self.derive();
         let mut g = Grid::new(cols, rows, GROUND);
         if rows < 3 || cols < 10 {
             return g;
@@ -266,6 +267,19 @@ impl App {
             self.bottom_line(&mut g);
         }
         g
+    }
+
+    /// What the materials make of the objects, as they stand now (coarser for what is being dragged).
+    pub fn derive(&mut self) {
+        let light = match (&self.tool, &self.gg) {
+            (Some(t), _) => match &t.scope {
+                Scope::Objects(v) => v.clone(),
+                Scope::Points(o, _) => vec![*o],
+            },
+            (_, Some(g)) if g.drag.is_some() => g.objs.clone(),
+            _ => vec![],
+        };
+        self.scene.derive(&light);
     }
 
     /// The scene list over the picture: the built-in models and the model library, found by typing.
@@ -478,6 +492,7 @@ impl App {
         }
         for m in &self.scene.palette {
             (&m.name, &m.color, m.metal.to_bits(), m.rough.to_bits(), m.alpha.to_bits(), m.emit.to_bits(), m.soft.to_bits()).hash(&mut s);
+            (m.thick.to_bits(), m.frame, m.organic, m.blend.to_bits(), m.curve.to_bits(), m.curve_res.to_bits()).hash(&mut s);
         }
         Some(s.finish())
     }
@@ -541,6 +556,23 @@ impl App {
                 }
             }
         }
+        // edges and points with a material and no thickness: thin lines and dots
+        let pal = crate::thick::pal_of(&self.scene.palette);
+        for (i, o) in self.scene.objects.iter().enumerate() {
+            if (o.mesh.edges.is_empty() && o.mesh.points.is_empty()) || self.solo.is_some_and(|s| s != i) {
+                continue;
+            }
+            let (ls, dots) = crate::thick::marks(&o.mesh, &pal);
+            for (a, b, c) in ls {
+                wline(img, &cam, a, b, c, true);
+            }
+            for (p, c) in dots {
+                let (x, y, z) = cam.project(p);
+                if z > cam.near {
+                    put(img, x.floor() as i64, y.floor() as i64, c);
+                }
+            }
+        }
         // the edit mode: points (1) and lines (2), the selected ones orange, the one under the pointer white
         if let Some(e) = &self.edit {
             if let Some(o) = self.scene.objects.get(e.obj) {
@@ -584,6 +616,15 @@ impl App {
                             wline(img, &cam, m.positions[l.0 as usize], m.positions[l.1 as usize], ORANGE, false);
                         }
                         img.pen = pen;
+                    }
+                    // (3 on a mesh its materials make something else of: the mesh itself as thin lines, the picked faces' orange)
+                    Mode::Faces if o.solid.is_some() && m.faces.len() <= 20000 => {
+                        for l in edit::lines(m) {
+                            wline(img, &cam, m.positions[l.0 as usize], m.positions[l.1 as usize], [112, 118, 114], false);
+                        }
+                        for l in edit::lines_of(m, e.mode, &e.sel) {
+                            wline(img, &cam, m.positions[l.0 as usize], m.positions[l.1 as usize], ORANGE, false);
+                        }
                     }
                     _ => {}
                 }
@@ -646,9 +687,9 @@ impl App {
         // (not over a story's film while its camera drives the view)
         if !self.zen && !self.player.as_ref().is_some_and(|p| p.cam) {
             let on = self.aim_hit().filter(|h| h.0 >= 0).and_then(|(o, f, p)| {
-                let ob = self.scene.objects.get(o as usize)?;
-                let face = ob.mesh.faces.get(f as usize)?;
-                let world: Vec<V3> = face.v.iter().map(|&i| ob.mesh.positions[i as usize]).collect();
+                let ob = self.scene.objects.get(o as usize)?.shown();
+                let face = ob.faces.get(f as usize)?;
+                let world: Vec<V3> = ob.face_points(face);
                 if world.len() < 3 {
                     return None;
                 }
@@ -656,7 +697,7 @@ impl App {
                 let t1 = norm(sub(world[1], world[0]));
                 let t2 = norm(cross(n, t1));
                 let away = len(sub(p, cam.eye));
-                let own = ob.mesh.bounds().radius;
+                let own = ob.bounds().radius;
                 let r = (self.scene.bounds().radius * 0.07).min(away * 0.03).min((own * 0.5).max(away * 0.004));
                 // a terminal pixel is big: never smaller than 5 of them across the ring's radius, nor bigger than 14
                 let depth = dot(sub(p, cam.eye), cam.f).max(1e-9);
@@ -836,7 +877,7 @@ impl App {
         let pal = &self.scene.palette;
         g.fill(px, 0, w, ph, PANEL);
         g.text(px, 0, &fit(" materials · P closes", w), TEXT, [34, 37, 43], w);
-        let props = ["metal", "rough", "alpha", "emit", "soft"];
+        let props = crate::app::PROPS;
         let room = ph.saturating_sub(1 + props.len() + 3).max(1);
         let first = if pal.len() <= room { 0 } else { self.mat.saturating_sub(room / 2).min(pal.len() - room) };
         let mut y = 1;
@@ -852,8 +893,8 @@ impl App {
         }
         y += 1;
         let m = &pal[self.mat];
-        let vals = [m.metal, m.rough, m.alpha, m.emit / 5.0, m.soft];
-        let shown = [m.metal, m.rough, m.alpha, m.emit, m.soft];
+        let vals = [m.metal, m.rough, m.alpha, m.emit / 5.0, m.soft, crate::thick::thick_to_slider(m.thick), m.curve];
+        let shown = [m.metal, m.rough, m.alpha, m.emit, m.soft, 0.0, m.curve];
         for (k, p) in props.iter().enumerate() {
             if y >= ph {
                 break;
@@ -862,12 +903,13 @@ impl App {
             let bg = if on { [34, 37, 43] } else { PANEL };
             g.fill(px, y, w, 1, bg);
             g.text(px + 1, y, &format!("{p:<5}"), if on { TEXT } else { DIM }, bg, 6);
-            let bw = w.saturating_sub(13);
+            let long = *p == "thick"; // (a length: "2.5 cm")
+            let bw = w.saturating_sub(if long { 17 } else { 13 });
             let fill = (vals[k].clamp(0.0, 1.0) * bw as f64).round() as usize;
             for i in 0..bw {
                 g.set(px + 7 + i, y, Cell { fg: if i < fill { [230, 196, 120] } else { [52, 55, 62] }, bg, ch: '▬', bold: false });
             }
-            g.text(px + 8 + bw, y, &format!("{:.2}", shown[k]), TEXT, bg, 5);
+            g.text(px + 8 + bw, y, &if long { crate::thick::length_text(m.thick) } else { format!("{:.2}", shown[k]) }, TEXT, bg, if long { 9 } else { 5 });
             y += 1;
         }
         if y + 1 < ph {
@@ -942,6 +984,7 @@ impl App {
                         }
                     }
                     s.objects = objs;
+                    s.derive(&[]);
                     (id.clone(), s)
                 });
             }

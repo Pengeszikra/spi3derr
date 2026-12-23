@@ -34,7 +34,7 @@ An empty scene
 
 ### `/w [file]`, `/save`
 
-Save the scene as a 3Draft scene file (the file it came from, else `name.3draft`). It is written as version 3, spider-paint's compact form: every material once per mesh (`mats`, `faceMats` in runs), faces as point-index lists, the points rounded to about a millionth of the mesh's size, only the colours that are not their material's (a file about a third of the old size). Version 1, 2 and 3 files all load
+Save the scene as a 3Draft scene file (the file it came from, else `name.3draft`; a name without an ending gets `.3draft`). It is written as version 3, spider-paint's compact form: every material once per mesh (`mats`, `faceMats` in runs), faces as point-index lists, the points rounded to about a millionth of the mesh's size, only the colours that are not their material's (a file about a third of the old size). Version 1, 2 and 3 files all load
 
 ### `/ls`
 
@@ -54,7 +54,24 @@ Turn the selection (see [Turning things](rotate.md))
 
 ### `/mat name [#rrggbb]`
 
-Choose a material, recolour it, or make a new one
+Choose a material, recolour it, or make a new one. `/mat none`: **∅**, what is painted with it is not there
+
+### `/thick 2cm`, `/frame`, `/organic 0.6`, `/curve 1`, `/curve res 16`
+
+What the chosen material **makes** of the faces, lines and points it is on: walls, rods and balls; a frame of beams; one
+melted body; a smooth surface. `off` ends each. See [Building](building.md)
+
+### `/bake`, `/bake all`
+
+What the materials make of the object under the cross (the selection; in Q the edited one; every object), as plain faces
+
+### `/text words`
+
+Solid letters where you look (**N N**); `\n` starts a new line; in Q on a text: other words
+
+### `/rename name`
+
+The object under the cross (or the target), or its group, gets another name; a taken one gets a number
 
 ### `/fov deg`, `/zoom n`
 
@@ -88,9 +105,13 @@ How the camera moves: the **starship** (a star map starts as one: speed levels s
 
 **Drive a car** on the scene's ground (1 unit = 1 m), as in spider-paint: **↑** / W gas, **↓** / S brake and, once stopped, reverse, **← →** / A D steer, **Space** handbrake, **Esc** (or `/drive` again) gets out. With the HUD a see-through steering wheel stands above the round keys, turned as the front wheels are. The car keeps to the highest not-steep surface under it (it climbs slopes and kerbs, not walls); the faster, the less the wheels turn. The terminal never says when a key is let go, so a press holds for half a second and each repeat a little more; a key already held (↑) stays held while another (←) repeats
 
-### `/stand` (or `. .`)
+### `/stand`
 
-**Stand** on the surface below the eye, at a person's eye height (1.62 m), looking ahead level (on a small planet down by
+**Stand** at a person's eye height (1.62 m) over the surface below the eye and look round; the keys go on flying
+
+### `/walk` (or `. .`)
+
+**Walk**: down on the surface below the eye, at a person's eye height (1.62 m), looking ahead level (on a small planet down by
 the horizon's dip); the flight stops, the target lets go. Then it **walks**: W S forward and back, A D sideways (the
 arrows too), a level a press as the flight (one: 1.4 m/s, two: a run of 4.2 m/s); the feet stay on the ground, up and
 over steps up to 0.6 m, falling off higher edges; round a planet the view is carried with the feet. Space stops, Esc ends
@@ -104,7 +125,7 @@ the tree. See [Building](building.md)
 
 ### `/gg [free | stand | local | global | move | size | x | y | z | copy | off | name]`
 
-The gizmo (G G) by command: which one (the free one or the one standing on the surface, `\`), and with the free one on
+The gizmo (G) by command: which one (the free one or the one standing on the surface, `\`), and with the free one on
 its axes, tool, kept axis and a copy beside it; `/gg name` puts it on that object or group
 
 ### `/lock`, `/unlock`
@@ -130,7 +151,7 @@ The edge lines (off at the start, as in spider-paint)
 
 ### `/hud [on\|off]`
 
-The HUD, as Spider Paint's: see-through rims in an ink that shows on the background. Two sticks at the bottom (left: W A S D, right: R F up and down, sideways turns the view; levels as a controller's, not key presses), the round keys between them (esc U tab V Q 0 t spc, and on top Spider-Diorama's: gg the gizmo on the model under the cross, c+D Ctrl+D (with the gizmo on: alt, the next drag of an arrow or the dot drags a copy), YY the blade, . fill / cut / stand), zen and enter at the top right, the modes that are on as letters on colours at the top left (Q 1 2 3 T G R S / P 7 CAR WALK GG blade), the first materials on the right (a click paints the face under the cross, a double click the whole object; … the palette). Off in the terminal at the start; spi3desker starts with it
+The HUD, as Spider Paint's: see-through rims in an ink that shows on the background. Two sticks at the bottom (left: W A S D, right: R F up and down, sideways turns the view; levels as a controller's, not key presses), the round keys between them (esc U tab V Q 0 t spc, and on top Spider-Diorama's: G the gizmo on the model under the cross, c+D Ctrl+D (with the gizmo on: alt, the next drag of an arrow or the dot drags a copy), YY the blade, . fill / cut / stand), zen and enter at the top right, the modes that are on as letters on colours at the top left (Q 1 2 3 T G R S / P 7 CAR WALK GG blade), the first materials on the right (a click paints the face under the cross, a double click the whole object; … the palette). Off in the terminal at the start; spi3desker starts with it
 
 ### `/vv`, `/vv off`, `/vv clear`, `/vv tol <x>`, `/vv cell <x>`, `/vv radius <r>`, `/vv sphere`, `/vv extrude <d> [normal\|radial\|directional]`
 
