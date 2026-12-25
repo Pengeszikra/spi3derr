@@ -46,6 +46,8 @@ pub const COMPILE_STATUS: GLenum = 0x8B81;
 pub const LINK_STATUS: GLenum = 0x8B82;
 pub const TEXTURE_2D: GLenum = 0x0DE1;
 pub const TEXTURE0: GLenum = 0x84C0;
+pub const TEXTURE1: GLenum = 0x84C1;
+pub const TEXTURE_3D: GLenum = 0x806F;
 pub const TEXTURE_MIN_FILTER: GLenum = 0x2801;
 pub const TEXTURE_MAG_FILTER: GLenum = 0x2800;
 pub const TEXTURE_WRAP_S: GLenum = 0x2802;
@@ -100,6 +102,7 @@ gl_api! {
     glBufferData: fn(GLenum, GLsizeiptr, *const c_void, GLenum);
     glVertexAttribPointer: fn(GLuint, GLint, GLenum, GLboolean, GLsizei, *const c_void);
     glEnableVertexAttribArray: fn(GLuint);
+    glDisableVertexAttribArray: fn(GLuint);
     glCreateShader: fn(GLenum) -> GLuint;
     glShaderSource: fn(GLuint, GLsizei, *const *const GLchar, *const GLint);
     glCompileShader: fn(GLuint);
@@ -128,6 +131,7 @@ gl_api! {
     glBindTexture: fn(GLenum, GLuint);
     glActiveTexture: fn(GLenum);
     glTexImage2D: fn(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, *const c_void);
+    glTexImage3D: fn(GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, *const c_void);
     glTexParameteri: fn(GLenum, GLenum, GLint);
     glPixelStorei: fn(GLenum, GLint);
     glReadPixels: fn(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, *mut c_void);

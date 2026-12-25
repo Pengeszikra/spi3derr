@@ -401,7 +401,7 @@ impl App {
                 if let Some(sky) = &self.scene.sky {
                     render::draw_sky(&sky.points, &cam, &mut big, ss);
                 }
-                render::draw_scene(&self.scene, &cam, &self.look(), &mut big);
+                render::draw_scene(&self.scene, &cam, &Look { plain: self.gpu, ..self.look() }, &mut big);
                 let img = render::downsample(&big, ss);
                 self.frame_base = key.map(|k| (k, img.clone()));
                 img
@@ -495,6 +495,9 @@ impl App {
         for m in &self.scene.palette {
             (&m.name, &m.color, m.metal.to_bits(), m.rough.to_bits(), m.alpha.to_bits(), m.emit.to_bits(), m.soft.to_bits()).hash(&mut s);
             (m.thick.to_bits(), m.frame, m.organic, m.blend.to_bits(), m.curve.to_bits(), m.curve_res.to_bits()).hash(&mut s);
+            if let Some(p) = m.proc() {
+                (p.kind, p.seed, p.scale.to_bits(), p.amount.to_bits(), p.edge.to_bits()).hash(&mut s);
+            }
         }
         Some(s.finish())
     }

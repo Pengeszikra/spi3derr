@@ -167,6 +167,21 @@ fn material(a: &mut App, args: &Json) -> Result<Vec<Json>, String> {
     if let Some(c) = &color {
         m.color = c.clone();
     }
+    match args.get("procedural") {
+        Json::Null => {}
+        Json::Str(k) if k == "none" || k.is_empty() => m.set_proc(None),
+        j => {
+            let kind = j.str().or(j.get("kind").str()).unwrap_or("");
+            if crate::proc::Proc::new(kind).is_none() {
+                return Err(format!("procedural: {} (or none)", crate::proc::KINDS.join(", ")));
+            }
+            let j = if j.str().is_some() { Json::obj_from(vec![("kind", Json::str_of(kind))]) } else { j.clone() };
+            m.extra.retain(|(k, _)| k != "procedural");
+            m.extra.push(("procedural".into(), j));
+            let p = m.proc();
+            m.set_proc(p);
+        }
+    }
     a.push_undo();
     if let Some(c) = &color {
         // (what is made of it carries its colour as a fallback)
@@ -731,7 +746,7 @@ pub fn tools() -> Json {
         tool("command", "Run any spi3derr slash command, as the person would type it after Enter: /l name (a scene of the model library or a file), /merge, /new, /fit, /view front|top|iso, /mat, /fov, /outline, /drive-car, /fog 2k, /bg dusk, /w file, /help word; /import chair (a list of free models: better through search_assets + import_asset) · /area 47.6475 19.002 3km or /area Pomáz 2km res 4 makes a real place into a model (terrain, roads, buildings from OpenStreetMap and Copernicus DEM; res 1 … 6 the terrain's detail, the higher the finer, 2 the default; where nothing is mapped, the terrain alone; it takes a while: call state until busy is false). Answers with what the program said.", r#"{"text":{"type":"string","description":"e.g. /l bridge"}}"#, &["text"]),
         tool("add_box", "Add a box (metres). foot: the middle of its bottom (default [0,0,0], standing on the ground); or center.", &format!(r##"{{"name":{{"type":"string"}},"size":{v3},"foot":{v3},"center":{v3},"color":{{"type":"string","description":"#rrggbb"}},"mat":{{"type":"string","description":"a palette material (state lists them)"}}}}"##), &["size"]),
         tool("add_mesh", "Add an object from points and faces (each face a convex polygon, counter-clockwise seen from outside), and rods and balls from edges and points whose material has a thick (a table's legs, a railing, a tree's branches: one line each). The face material \"∅\" leaves a face out (a window in a wall).", r##"{"name":{"type":"string"},"positions":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"faces":{"type":"array","description":"[[i,j,k…]…] or [{\"v\":[…],\"color\":\"#rrggbb\",\"mat\":name}…]"},"edges":{"type":"array","description":"[{\"v\":[i,j],\"mat\":name}…]: rods as thick as their material says (its radius); \"crease\":true keeps a line sharp in a curved surface"},"points":{"type":"array","description":"[{\"v\":i,\"mat\":name}…]: balls of the material's thick as radius"},"color":{"type":"string"},"mat":{"type":"string"}}"##, &["positions"]),
-        tool("material", "Make or change a palette material; what is made of it changes at once. color, metal, rough, alpha, emit (0…5: glows), soft. thick (metres or \"2cm\"; 0: none): its faces become walls that thick (inward in a closed mesh), its edges rods and its points balls of that radius. frame: its faces become a frame of beams along their edges (a scaffold, a window frame). organic + blend (0…1): its rods and balls melt into one smooth body. curve (0…1): its faces are the cage of a smooth surface (Catmull-Clark; curve_res 2…64: how fine): model a rounded thing with few faces.", r#"{"name":{"type":"string"},"color":{"type":"string"},"metal":{"type":"number"},"rough":{"type":"number"},"alpha":{"type":"number"},"emit":{"type":"number"},"soft":{"type":"number"},"thick":{},"frame":{"type":"boolean"},"organic":{"type":"boolean"},"blend":{"type":"number"},"curve":{"type":"number"},"curve_res":{"type":"number"}}"#, &["name"]),
+        tool("material", "Make or change a palette material; what is made of it changes at once. color, metal, rough, alpha, emit (0…5: glows), soft. thick (metres or \"2cm\"; 0: none): its faces become walls that thick (inward in a closed mesh), its edges rods and its points balls of that radius. frame: its faces become a frame of beams along their edges (a scaffold, a window frame). organic + blend (0…1): its rods and balls melt into one smooth body. curve (0…1): its faces are the cage of a smooth surface (Catmull-Clark; curve_res 2…64: how fine): model a rounded thing with few faces. procedural: a pattern computed from the point in space, a name or {kind, seed, scale (metres), amount 0…1, edge (metres; rust, worn)}: rust, marble, wood, granite, patina, worn (paint chipped at the edges), or cloud and foliage, which fill a closed mesh with voxels (a crown, a cloud); none takes it off.", r#"{"name":{"type":"string"},"color":{"type":"string"},"metal":{"type":"number"},"rough":{"type":"number"},"alpha":{"type":"number"},"emit":{"type":"number"},"soft":{"type":"number"},"thick":{},"frame":{"type":"boolean"},"organic":{"type":"boolean"},"blend":{"type":"number"},"curve":{"type":"number"},"curve_res":{"type":"number"},"procedural":{}}"#, &["name"]),
         tool("add_text", "Words as a solid object in a blocky stroke font (A-Z 0-9 . , : ! ? - _ + / ' and the Hungarian accents; lower case is upper case; \\n: a new line). at: the middle of the words (default: standing on the ground at 0, 0); height: a letter's, in metres; facing +z, turned by rotate_y (degrees); lying: flat on the ground.", &format!(r#"{{"text":{{"type":"string"}},"name":{{"type":"string"}},"at":{v3},"height":{{"type":"number"}},"rotate_y":{{"type":"number"}},"lying":{{"type":"boolean"}},"mat":{{"type":"string"}},"color":{{"type":"string"}}}}"#), &["text"]),
         tool("rename", "Give an object or a group another name (a taken one gets a number after it).", r#"{"name":{"type":"string"},"to":{"type":"string"}}"#, &["name", "to"]),
         tool("bake", "Turn what the materials make of an object or a group (walls, rods, frames, organic and curved surfaces) into plain faces.", r#"{"name":{"type":"string"}}"#, &["name"]),
@@ -1005,6 +1020,9 @@ mod tests {
         assert!(t.contains("0.1"), "{t}");
         assert!((a.scene.objects[0].shown().bounds().max[1] - 1.05).abs() < 1e-9);
         assert!(call_json(&mut a, "add_mesh", r#"{"positions":[[0,0,0]],"edges":[{"v":[0,3],"mat":"pipe"}]}"#).get("isError") == &Json::Bool(true));
+        ok(&mut a, "material", r#"{"name":"iron","procedural":{"kind":"rust","scale":0.3}}"#);
+        assert_eq!(a.scene.material("iron").unwrap().proc().unwrap().scale, 0.3);
+        assert!(call_json(&mut a, "material", r#"{"name":"iron","procedural":"lava"}"#).get("isError") == &Json::Bool(true));
         assert!(call_json(&mut a, "material", r#"{"name":"x","curve":3}"#).get("isError") == &Json::Bool(true));
         assert!(call_json(&mut a, "material", r#"{"name":"x","frame":true}"#).get("isError") == &Json::Bool(true));
         ok(&mut a, "material", r#"{"name":"soft","curve":1}"#);

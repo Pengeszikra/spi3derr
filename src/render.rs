@@ -111,6 +111,8 @@ pub struct Look {
     /// beyond 1.2 × it are not drawn
     pub fog: f64,
     pub fog_rgb: [u8; 3],
+    /// procedural materials show their plain colour (the picture is only for the pointer)
+    pub plain: bool,
 }
 
 /// One glow light: the emitting faces of a cell of a 6 × 6 × 6 grid merged at their weighted centre (3Draft's sceneLights).
@@ -257,7 +259,9 @@ fn shade_of(m_color: [u8; 3], n: V3, light: V3, emit: f64, mode: u8) -> [u8; 3] 
 
 fn surface(face: &crate::mesh::Face, pal: &HashMap<String, Material>) -> ([u8; 3], f64, f64) {
     if let Some(m) = face.mat.as_ref().and_then(|m| pal.get(m)) {
-        return (m.rgb(), m.alpha, m.emit);
+        // (a cloud is seen through: here it is its mass, thinly; the window walks its voxels)
+        let cloud = m.proc().is_some_and(|p| p.kind == crate::proc::CLOUD);
+        return (m.rgb(), if cloud { m.alpha.min(0.6) } else { m.alpha }, m.emit);
     }
     (crate::scene::hex_rgb(face.color.as_deref().unwrap_or("#c8c8c8")), 1.0, 0.0)
 }
@@ -410,6 +414,26 @@ pub fn draw_scene_with(scene: &Scene, cam: &Camera, look: &Look, img: &mut Image
             }
         }
         normals.push(ns);
+    }
+    if !kernel && !look.plain {
+        // the procedural materials: each pixel that shows one, by the point it shows
+        crate::proc::paint_pixels(img, cam, &scene.objects, &pal, &|o, fi, rgb, metal, nn| {
+            let oi = scene.objects.iter().position(|x| std::ptr::eq(x, o)).unwrap_or(0);
+            let dim = look.active.is_some_and(|a| a != oi);
+            let mode = if dim { 3 } else if look.picked.contains(&oi) { 2 } else if look.lit.contains(&oi) { 1 } else { 0 };
+            let sel = look.active == Some(oi) && !look.faces.is_empty() && usize::try_from(o.cage_face(fi as i32)).is_ok_and(|c| look.faces.contains(&c));
+            let f = &o.shown().faces[fi];
+            let emit = surface(f, &pal).2 * o.emit_k;
+            if sel {
+                let c = shade_of(rgb, nn, light, emit, 1);
+                return [c[0] / 2 + 100, c[1] / 2 + 80, c[2] / 3];
+            }
+            if special && mode == 0 {
+                let g = if lights.is_empty() { [0.0; 3] } else { glow_at(&lights, crate::mesh::center_of(&o.shown().face_points(f)), nn) };
+                return shade_glow(rgb, nn, light, emit, metal, look.unlit, g);
+            }
+            shade_of(rgb, nn, light, emit, mode)
+        });
     }
     // the ghost brush (the store's model before it is put down): see-through on top
     let mut ghost: Vec<([u8; 3], f64, Vec<V3>)> = vec![];

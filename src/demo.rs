@@ -168,18 +168,14 @@ fn near_turn(from: f64, to: f64) -> f64 {
 
 impl App {
     /// The spots of the scene just loaded; the demo when the file asks for it.
-    pub(crate) fn spots_loaded(&mut self) {
-        self.spots = Spots::default();
+    pub fn spots_loaded(&mut self) {
         self.stand = None;
         self.pin = None;
+        self.spots_read();
         let take = |a: &mut App, key: &str| {
             let k = a.scene.extra.iter().position(|(k, _)| k == key)?;
             Some(a.scene.extra.remove(k).1)
         };
-        if let Some(j) = take(self, "spots") {
-            self.spots.list = j.arr().iter().filter_map(Spot::from_json).collect();
-        }
-        self.spots_keep();
         let demo = take(self, "demo").and_then(|j| j.bool()).unwrap_or(false);
         let tour = take(self, "tour").and_then(|j| j.bool()).unwrap_or(false);
         if demo {
@@ -191,6 +187,13 @@ impl App {
                 self.note(said);
             }
         }
+    }
+
+    /// The scene's spots as its file has them.
+    pub(crate) fn spots_read(&mut self) {
+        let list = self.scene.extra.iter().find(|(k, _)| k == "spots").map(|(_, j)| j.arr().iter().filter_map(Spot::from_json).collect());
+        self.spots = Spots { list: list.unwrap_or_default(), ..Default::default() };
+        self.spots_keep();
     }
 
     /// The spots into what is saved with the scene.

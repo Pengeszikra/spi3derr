@@ -59,6 +59,10 @@ fn main() {
         return;
     }
     let tty = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+    if tty {
+        a.size = term::size();
+    }
+    a.spots_loaded();
     if args.flag("--once") || !tty {
         let (c, r) = if tty { term::size() } else { (100, 32) };
         let cols = args.opt("--cols").and_then(|v| v.parse().ok()).unwrap_or(c).max(10);

@@ -55,6 +55,7 @@ fn run(a: &mut App, w: usize, h: usize, shot: Option<&str>, frames: usize, start
         let cell = ((font_pt * sc / 2.0).round().max(4.0), (font_pt * sc).round().max(8.0));
         a.size = (((size.0 as f64) / cell.0).floor().max(10.0) as usize, ((size.1 as f64) / cell.1).floor().max(4.0) as usize);
         a.fit();
+        a.spots_loaded();
         // --cam ex,ey,ez,tx,ty,tz[,fov°]: the eye, looking at a point (to line the picture up with another viewer's); the lens
         // as Spider Paint counts it (across the longer side)
         if let Some(c) = &start.cam {

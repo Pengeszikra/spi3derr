@@ -508,6 +508,7 @@ impl App {
             a.outline = e;
         }
         a.ship = a.scene.sky.as_ref().map(|_| Ship::new());
+        a.spots_read();
         a.fit();
         if a.scene.story.is_some() {
             // (a story from the command line: the player starts as with /l)
@@ -3084,6 +3085,7 @@ impl App {
                 let words = t.trim_start().split_once(char::is_whitespace).map(|x| x.1.to_string()).unwrap_or_default();
                 self.text_command(&words);
             }
+            "proc" | "procedural" => self.proc_command(&arg),
             "rename" => self.rename_command(&arg),
             "bake" => self.bake_command(&arg),
             c if self.shape_command(c, &arg) => {}

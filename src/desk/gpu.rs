@@ -37,9 +37,36 @@ struct UiVert {
     c: [u8; 4],
 }
 
+/// What a procedural material adds to a vertex (in a buffer of its own, only for the objects that have one): kind, seed (a
+/// volume: where its voxels are in the texture), scale, amount; the distances to the triangle's edges and their sharpness (a
+/// volume: its block's first cell and its size in cells).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ProcVert {
+    p: [f32; 4],
+    ed: [f32; 3],
+    es: [f32; 3],
+}
+const NO_PROC: ProcVert = ProcVert { p: [0.0; 4], ed: [0.0; 3], es: [0.0; 3] };
+
+/// An object's vertices as object_verts makes them.
+struct ObjVerts {
+    v: Vec<Vert>,
+    solid: i32,
+    clear: i32,
+    lines: i32,
+    /// as long as v when a material of it is procedural, else empty
+    procs: Vec<ProcVert>,
+    /// the clouds and crowns: their voxels and which vertices show them
+    blocks: Vec<(crate::proc::Block, Vec<u32>)>,
+}
+
 struct ObjGpu {
     vao: GLuint,
     vbo: GLuint,
+    pvbo: GLuint,
+    procs: Vec<ProcVert>,
+    blocks: Vec<(crate::proc::Block, Vec<u32>)>,
     solid: i32,
     clear: i32,
     lines: i32,
@@ -78,6 +105,8 @@ pub struct Renderer {
     /// the edit mode's selected faces (orange, over the object): their own small buffer, made each frame they show
     sel_vao: GLuint,
     sel_vbo: GLuint,
+    /// the voxels of the clouds and crowns, one block after the other along z
+    vol_tex: GLuint,
 }
 
 const SCENE_VS: &str = r#"#version 330 core
@@ -88,11 +117,14 @@ layout(location = 3) in float aE;
 layout(location = 4) in float aM;
 layout(location = 5) in float aR;
 layout(location = 6) in float aS;
+// (only what has a procedural material brings these; else they are 0)
+layout(location = 7) in vec4 aP4; layout(location = 8) in vec3 aEd; layout(location = 9) in vec3 aEs;
 uniform mat4 uMVP;
-out vec3 vN; out vec3 vC; out vec3 vW; out vec4 vM; out float vS;
+out vec3 vN; out vec3 vC; out vec3 vW; out vec4 vM; out float vS; out vec4 vP; out vec3 vEd; out vec3 vEs;
 void main() {
   gl_Position = uMVP * vec4(aP, 1.0);
   vN = aN; vC = aC.rgb; vW = aP; vM = vec4(aM, aR, aC.a, aE); vS = aS;
+  vP = aP4; vEd = aEd; vEs = aEs;
 }
 "#;
 
@@ -100,93 +132,7 @@ void main() {
 // the hemisphere light, the studio rig (key, fill, rim), the highlight, metal mirroring sky and ground, soft materials'
 // scattered band, the glow lights, emission fading to flat colour, the fog by distance. uLine / uDim: spi3derr's edges and
 // the edit mode's dimmed objects.
-const SCENE_FS: &str = r#"#version 330 core
-uniform vec4 uLight; uniform vec4 uSky; uniform vec4 uGround; uniform vec4 uEye; uniform vec4 uMat;
-uniform vec4 uFx; uniform vec4 uFill; uniform vec4 uRim; uniform vec4 uFog;
-uniform vec4 uLP[16]; uniform vec4 uLC[16]; uniform float uLN;
-uniform int uLine; uniform int uDim;
-in vec3 vN; in vec3 vC; in vec3 vW; in vec4 vM; in float vS;
-out vec4 outColor;
-
-vec3 glowAt(vec3 p, vec3 n) {
-  vec3 sum = vec3(0.0);
-  for (int k = 0; k < 16; k++) {
-    if (float(k) >= uLN) break;
-    vec3 d = uLP[k].xyz - p;
-    float dist = max(length(d), 0.001);
-    float x = dist / uLP[k].w;
-    float win = clamp(1.0 - x * x * x * x, 0.0, 1.0);
-    win = win * win;
-    float s = dist / (uLP[k].w * 0.25);
-    float wrap = max((dot(n, d / dist) + 0.3) / 1.3, 0.0);
-    sum += uLC[k].rgb * (win / (1.0 + s * s)) * wrap * 1.6;
-  }
-  return sum;
-}
-
-vec3 lights(vec3 n, vec3 v, float shin, float soft) {
-  vec3 key = normalize(uLight.xyz);
-  float ndl = dot(n, key);
-  float diff = max((ndl + soft) / (1.0 + soft), 0.0);
-  vec3 h = normalize(key + v);
-  float spec = pow(max(dot(n, h), 0.0), shin) * step(0.0, ndl);
-  float scat = soft * exp(-ndl * ndl * 5.0);
-  if (uFx.w > 0.5) {
-    diff = diff * 0.85;
-    vec3 fl = normalize(uFill.xyz);
-    diff = diff + max((dot(n, fl) + soft) / (1.0 + soft), 0.0) * uFill.w;
-    vec3 rl = normalize(uRim.xyz);
-    float edge = pow(1.0 - max(dot(n, v), 0.0), 2.5);
-    diff = diff + max(dot(n, rl), 0.0) * edge * uRim.w * 2.0;
-    vec3 rh = normalize(rl + v);
-    spec = spec + pow(max(dot(n, rh), 0.0), shin) * step(0.0, dot(n, rl)) * uRim.w * 0.6 * edge;
-  }
-  return vec3(diff, spec, scat);
-}
-
-vec4 shade() {
-  vec3 n = normalize(vN);
-  if (!gl_FrontFacing) n = -n;
-  vec3 v = normalize(uEye.xyz - vW);
-  if (uLight.w > 0.5) {
-    vec3 g = glowAt(vW, n) * (1.0 - vM.x);
-    return vec4(clamp(vC * (min(vM.w, 1.0) + g), vec3(0.0), vec3(1.0)), vM.z);
-  }
-  float metal = vM.x;
-  float rough = vM.y;
-  vec3 hemi = mix(uGround.rgb, uSky.rgb, n.y * 0.5 + 0.5) * uMat.x * (uFx.w > 0.5 ? 0.7 : 1.0);
-  float shin = mix(uMat.w * 7.0, uMat.w * 0.15, rough);
-  vec3 lt = lights(n, v, shin, vS);
-  float diff = lt.x * uMat.y;
-  float spec = lt.y * mix(uMat.z, 1.0, metal) * mix(1.0, 0.35, rough);
-  vec3 r = reflect(-v, n);
-  vec3 env = mix(uGround.rgb * 1.2, uSky.rgb * 1.5, smoothstep(-0.25 - rough * 0.5, 0.25 + rough * 0.5, r.y));
-  vec3 lit = vC * (hemi + vec3(diff)) * (1.0 - metal)
-           + vC * env * metal * (1.0 - 0.6 * rough)
-           + vec3(spec) * mix(vec3(1.0), vC, metal)
-           + vC * vec3(1.0, 0.38, 0.26) * lt.z * 0.25 * (1.0 - metal);
-  lit = lit + vC * glowAt(vW, n) * (1.0 - metal);
-  lit = mix(lit, vC * 1.15, min(vM.w, 1.0));
-  return vec4(clamp(lit, vec3(0.0), vec3(1.0)), vM.z);
-}
-
-void main() {
-  vec4 c;
-  if (uLine == 1) {
-    // the edges: dark on the lit picture, light when there is no light (3Draft's fsl)
-    float g = uLight.w > 0.5 ? 0.85 : 0.0;
-    c = vec4(g, g, g, uLight.w > 0.5 ? 0.55 : 0.4);
-  } else {
-    c = shade();
-    if (uDim == 1) c.rgb = c.rgb * 0.35 + 6.0 / 255.0;
-  }
-  if (uFog.w > 0.0) {
-    float d = distance(uEye.xyz, vW) * 2.0 / uFog.w;
-    c.rgb = mix(c.rgb, uFog.rgb, 1.0 - exp(-d * d));
-  }
-  outColor = c;
-}
-"#;
+const SCENE_FS: &str = include_str!("shaders/scene.frag");
 
 const UI_VS: &str = r#"#version 330 core
 layout(location = 0) in vec2 aP;
@@ -239,6 +185,11 @@ fn pal_sig(s: &Scene) -> u64 {
             fnv(&mut h, b as u64);
         }
         fnv(&mut h, (m.alpha * 1000.0) as u64 ^ ((m.emit * 1000.0) as u64) << 20);
+        if let Some(p) = m.proc() {
+            for x in [p.kind as u64, p.seed as u64, p.scale.to_bits(), p.amount.to_bits(), p.edge.to_bits(), m.metal.to_bits(), m.rough.to_bits()] {
+                fnv(&mut h, x);
+            }
+        }
     }
     h
 }
@@ -255,7 +206,7 @@ fn mat4_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
 
 impl Renderer {
     pub fn new(gl: Gl) -> Result<Renderer, String> {
-        let scene_prog = program(&gl, SCENE_VS, SCENE_FS, &["uMVP", "uLight", "uSky", "uGround", "uEye", "uMat", "uFx", "uFill", "uRim", "uFog", "uLP", "uLC", "uLN", "uLine", "uDim"])?;
+        let scene_prog = program(&gl, SCENE_VS, SCENE_FS, &["uMVP", "uLight", "uSky", "uGround", "uEye", "uMat", "uFx", "uFill", "uRim", "uFog", "uLP", "uLC", "uLN", "uLine", "uDim", "uOrg", "uVol"])?;
         let ui_prog = program(&gl, UI_VS, UI_FS, &["uScreen", "uTex", "uRGBA"])?;
         let font = Font::load();
         let sky_gpu = super::sky::SkyGpu::new(&gl)?;
@@ -282,6 +233,7 @@ impl Renderer {
             geo_gen: 0,
             sel_vao: 0,
             sel_vbo: 0,
+            vol_tex: 0,
         };
         unsafe {
             let g = &r.gl;
@@ -306,6 +258,13 @@ impl Renderer {
             (g.glTexParameteri)(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR);
             (g.glTexParameteri)(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE);
             (g.glTexParameteri)(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE);
+            (g.glGenTextures)(1, &mut r.vol_tex);
+            (g.glActiveTexture)(gl::TEXTURE1);
+            (g.glBindTexture)(gl::TEXTURE_3D, r.vol_tex);
+            (g.glTexParameteri)(gl::TEXTURE_3D, gl::TEXTURE_MIN_FILTER, gl::NEAREST);
+            (g.glTexParameteri)(gl::TEXTURE_3D, gl::TEXTURE_MAG_FILTER, gl::NEAREST);
+            (g.glTexImage3D)(gl::TEXTURE_3D, 0, gl::RGBA8, 1, 1, 1, 0, gl::RGBA, gl::UNSIGNED_BYTE, [0u8; 4].as_ptr() as *const c_void);
+            (g.glActiveTexture)(gl::TEXTURE0);
             (g.glGenTextures)(1, &mut r.overlay_tex);
             (g.glBindTexture)(gl::TEXTURE_2D, r.overlay_tex);
             // (linear: a layer finer than the window does not drop the thin lines of the edit mode when it is scaled down)
@@ -329,15 +288,19 @@ impl Renderer {
             self.origin = if b.radius.is_finite() && b.min[0].is_finite() { b.center } else { [0.0; 3] };
             for o in self.objs.drain(..) {
                 unsafe {
+                    (self.gl.glDeleteBuffers)(1, &o.pvbo);
                     (self.gl.glDeleteBuffers)(1, &o.vbo);
                     (self.gl.glDeleteVertexArrays)(1, &o.vao);
                 }
             }
         }
+        let mut volumes = fresh;
         let pal = s.palette_map();
         while self.objs.len() > s.objects.len() {
             let o = self.objs.pop().unwrap();
+            volumes |= !o.blocks.is_empty();
             unsafe {
+                (self.gl.glDeleteBuffers)(1, &o.pvbo);
                 (self.gl.glDeleteBuffers)(1, &o.vbo);
                 (self.gl.glDeleteVertexArrays)(1, &o.vao);
             }
@@ -349,7 +312,7 @@ impl Renderer {
             }
             let verts = self.object_verts(o, &pal);
             if i >= self.objs.len() {
-                let mut g = ObjGpu { vao: 0, vbo: 0, solid: 0, clear: 0, lines: 0, sig: 0, center: [0.0; 3] };
+                let mut g = ObjGpu { vao: 0, vbo: 0, pvbo: 0, procs: vec![], blocks: vec![], solid: 0, clear: 0, lines: 0, sig: 0, center: [0.0; 3] };
                 unsafe {
                     (self.gl.glGenVertexArrays)(1, &mut g.vao);
                     (self.gl.glGenBuffers)(1, &mut g.vbo);
@@ -362,21 +325,78 @@ impl Renderer {
             self.geo_gen += 1;
             let g = &mut self.objs[i];
             g.sig = sig;
-            g.solid = verts.1;
-            g.clear = verts.2;
-            g.lines = verts.3;
+            g.solid = verts.solid;
+            g.clear = verts.clear;
+            g.lines = verts.lines;
+            volumes |= !g.blocks.is_empty() || !verts.blocks.is_empty();
+            g.blocks = verts.blocks;
+            let had = !g.procs.is_empty();
+            g.procs = verts.procs;
             g.center = o.shown().bounds().center;
             unsafe {
                 (self.gl.glBindBuffer)(gl::ARRAY_BUFFER, g.vbo);
-                (self.gl.glBufferData)(gl::ARRAY_BUFFER, (verts.0.len() * std::mem::size_of::<Vert>()) as isize, verts.0.as_ptr() as *const c_void, gl::STATIC_DRAW);
+                (self.gl.glBufferData)(gl::ARRAY_BUFFER, (verts.v.len() * std::mem::size_of::<Vert>()) as isize, verts.v.as_ptr() as *const c_void, gl::STATIC_DRAW);
+                if had || !g.procs.is_empty() {
+                    proc_upload(&self.gl, g);
+                }
             }
+        }
+        if volumes {
+            self.volumes();
+        }
+    }
+
+    /// The voxels of every cloud and crown into the one 3D texture, and where each lies in it into their vertices.
+    fn volumes(&mut self) {
+        let max_depth = 2048;
+        let (mut w, mut h, mut d) = (1usize, 1usize, 0usize);
+        for (b, _) in self.objs.iter().flat_map(|o| &o.blocks) {
+            w = w.max(b.dims[0] as usize);
+            h = h.max(b.dims[1] as usize);
+        }
+        let mut data: Vec<u8> = vec![];
+        for g in self.objs.iter_mut().filter(|g| !g.blocks.is_empty()) {
+            for (b, at) in &g.blocks {
+                let [bw, bh, bd] = b.dims.map(|v| v as usize);
+                let room = d + bd <= max_depth;
+                for &i in at {
+                    let v = &mut g.procs[i as usize];
+                    v.p[1] = d as f32;
+                    v.ed = b.origin.map(|x| x as f32);
+                    // (no room: the mass's own surface)
+                    v.es = if room { b.dims.map(|x| x as f32) } else { [0.0; 3] };
+                }
+                if !room {
+                    continue;
+                }
+                data.resize((d + bd) * w * h * 4, 0);
+                for z in 0..bd {
+                    for y in 0..bh {
+                        let (from, to) = ((z * bh + y) * bw * 4, (((d + z) * h + y) * w) * 4);
+                        data[to..to + bw * 4].copy_from_slice(&b.data[from..from + bw * 4]);
+                    }
+                }
+                d += bd;
+            }
+            unsafe { proc_upload(&self.gl, g) };
+        }
+        if d == 0 {
+            return;
+        }
+        let gl = &self.gl;
+        unsafe {
+            (gl.glActiveTexture)(gl::TEXTURE1);
+            (gl.glBindTexture)(gl::TEXTURE_3D, self.vol_tex);
+            (gl.glPixelStorei)(gl::UNPACK_ALIGNMENT, 1);
+            (gl.glTexImage3D)(gl::TEXTURE_3D, 0, gl::RGBA8, w as i32, h as i32, d as i32, 0, gl::RGBA, gl::UNSIGNED_BYTE, data.as_ptr() as *const c_void);
+            (gl.glActiveTexture)(gl::TEXTURE0);
         }
     }
 
     /// An object's triangles (solid, then see-through) and its edges, one run after the other. The normals as Spider Paint's
     /// (its SMOOTH switch, on by default): at each corner the faces meeting there within 40° (less for a hard material:
     /// soft) are averaged by their area, so curved surfaces shade smoothly and edges stay sharp.
-    fn object_verts(&self, o: &crate::scene::Object, pal: &HashMap<String, Material>) -> (Vec<Vert>, i32, i32, i32) {
+    fn object_verts(&self, o: &crate::scene::Object, pal: &HashMap<String, Material>) -> ObjVerts {
         let m = o.shown();
         let (mut solid, mut clear, mut lines) = (vec![], vec![], vec![]);
         let rel = |p: V3| [(p[0] - self.origin[0]) as f32, (p[1] - self.origin[1]) as f32, (p[2] - self.origin[2]) as f32];
@@ -386,6 +406,7 @@ impl Renderer {
             m: f32,
             r: f32,
             soft: f32,
+            proc: Option<crate::proc::Proc>,
         }
         let mut cache: HashMap<(Option<&str>, Option<&str>), usize> = HashMap::new();
         let mut surfs: Vec<Surf> = vec![];
@@ -396,8 +417,8 @@ impl Renderer {
             .map(|f| {
                 *cache.entry((f.mat.as_deref(), f.color.as_deref())).or_insert_with(|| {
                     let s = match f.mat.as_ref().and_then(|n| pal.get(n)) {
-                        Some(mt) => Surf { c: rgba(mt.rgb(), mt.alpha), e: (mt.emit.clamp(0.0, 5.0) * o.emit_k) as f32, m: mt.metal.clamp(0.0, 1.0) as f32, r: mt.rough.clamp(0.0, 1.0) as f32, soft: mt.soft.clamp(0.0, 1.0) as f32 },
-                        None => Surf { c: rgba(hex_rgb(f.color.as_deref().unwrap_or("#c8c8c8")), 1.0), e: 0.0, m: 0.0, r: 0.7, soft: 0.0 },
+                        Some(mt) => Surf { proc: mt.proc(), c: rgba(mt.rgb(), if mt.proc().is_some_and(|p| p.kind == crate::proc::CLOUD) { mt.alpha.min(0.99) } else { mt.alpha }), e: (mt.emit.clamp(0.0, 5.0) * o.emit_k) as f32, m: mt.metal.clamp(0.0, 1.0) as f32, r: mt.rough.clamp(0.0, 1.0) as f32, soft: mt.soft.clamp(0.0, 1.0) as f32 },
+                        None => Surf { proc: None, c: rgba(hex_rgb(f.color.as_deref().unwrap_or("#c8c8c8")), 1.0), e: 0.0, m: 0.0, r: 0.7, soft: 0.0 },
                     };
                     surfs.push(s);
                     surfs.len() - 1
@@ -441,6 +462,13 @@ impl Renderer {
             let n = if len(sum) > 0.0 { norm(sum) } else { unit[i] };
             [n[0] as f32, n[1] as f32, n[2] as f32]
         };
+        // the procedural materials: the shape for those that read it, the parts for those that fill the volume
+        let has = surfs.iter().any(|s| s.proc.is_some());
+        let sharp = if surfs.iter().any(|s| s.proc.is_some_and(|p| p.edges())) { crate::proc::sharpness(m) } else { vec![] };
+        let part = if surfs.iter().any(|s| s.proc.is_some_and(|p| p.volume())) { crate::proc::parts(m, |i| surfs[face_surf[i]].proc.is_some_and(|p| p.volume())) } else { vec![] };
+        let (mut solid_p, mut clear_p): (Vec<ProcVert>, Vec<ProcVert>) = (vec![], vec![]);
+        // (part, surface) -> its triangles and their first vertices (in the solid run or the see-through one)
+        let mut vols: std::collections::BTreeMap<(usize, usize), (Vec<[V3; 3]>, Vec<(bool, u32)>)> = Default::default();
         let mut edge_seen: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
         let edges_too = m.faces.len() <= 300_000; // (3Draft: a bigger mesh has no edge lines)
         for (fi, f) in m.faces.iter().enumerate() {
@@ -452,6 +480,26 @@ impl Renderer {
             let ns: Vec<[f32; 3]> = pts.iter().map(|p| corner(fi, *p)).collect();
             let out = if su.c[3] < 255 { &mut clear } else { &mut solid };
             for k in 1..pts.len() - 1 {
+                if has {
+                    let see = su.c[3] < 255;
+                    let pv = if see { &mut clear_p } else { &mut solid_p };
+                    if let Some(pr) = su.proc {
+                        let p = [pr.kind as f32, pr.seed as f32, pr.scale as f32, pr.amount as f32];
+                        if pr.volume() {
+                            let v = vols.entry((part[fi], face_surf[fi])).or_default();
+                            v.0.push([pts[0], pts[k], pts[k + 1]]);
+                            v.1.push((see, pv.len() as u32));
+                            pv.extend([ProcVert { p, ..NO_PROC }; 3]);
+                        } else if pr.edges() {
+                            let e = crate::proc::triangle_edges(&pts, [0, k, k + 1], &sharp[fi], pr.edge);
+                            pv.extend(e.map(|e| ProcVert { p, ed: [e[0], e[1], e[2]], es: [e[3], e[4], e[5]] }));
+                        } else {
+                            pv.extend([ProcVert { p, ..NO_PROC }; 3]);
+                        }
+                    } else {
+                        pv.extend([NO_PROC; 3]);
+                    }
+                }
                 for c in [0, k, k + 1] {
                     out.push(Vert { p: rel(pts[c]), n: ns[c], c: su.c, e: su.e, m: su.m, r: su.r, soft: su.soft });
                 }
@@ -470,7 +518,19 @@ impl Renderer {
         let (ns, nc, nl) = (solid.len() as i32, clear.len() as i32, lines.len() as i32);
         solid.extend(clear);
         solid.extend(lines);
-        (solid, ns, nc, nl)
+        let mut procs = solid_p;
+        procs.extend(clear_p);
+        if has {
+            procs.resize(solid.len(), NO_PROC);
+        }
+        let blocks = vols
+            .into_iter()
+            .map(|((_, s), (tris, at))| {
+                let at = at.into_iter().map(|(see, i)| if see { i + ns as u32 } else { i }).flat_map(|i| [i, i + 1, i + 2]).collect();
+                (crate::proc::bake(&surfs[s].proc.unwrap(), &tris), at)
+            })
+            .collect();
+        ObjVerts { v: solid, solid: ns, clear: nc, lines: nl, procs, blocks }
     }
 
     /// One frame: the picture (in `app.pic_rect`, in cells), the overlays, the text. `cell`: a cell's size in pixels.
@@ -612,6 +672,11 @@ impl Renderer {
             (gl.glUniform4f)(p.u["uRim"], rim[0] as f32, rim[1] as f32, rim[2] as f32, 1.0);
             (gl.glUniform1i)(p.u["uLine"], 0);
             (gl.glUniform1i)(p.u["uDim"], 0);
+            (gl.glUniform1i)(p.u["uVol"], 1);
+            (gl.glUniform3f)(p.u["uOrg"], self.origin[0] as f32, self.origin[1] as f32, self.origin[2] as f32);
+            (gl.glActiveTexture)(gl::TEXTURE1);
+            (gl.glBindTexture)(gl::TEXTURE_3D, self.vol_tex);
+            (gl.glActiveTexture)(gl::TEXTURE0);
             let fr = if look.fog_rgb == crate::render::GROUND { [18, 18, 16] } else { look.fog_rgb };
             (gl.glUniform4f)(p.u["uFog"], fr[0] as f32 / 255.0, fr[1] as f32 / 255.0, fr[2] as f32 / 255.0, look.fog as f32);
             (gl.glUniform1f)(p.u["uLN"], n_lights as f32);
@@ -837,6 +902,29 @@ fn newell_area(pts: &[V3]) -> V3 {
         n[2] += (a[0] - b[0]) * (a[1] + b[1]);
     }
     n
+}
+
+/// An object's procedural vertices into their own buffer (none: the attributes are off, and 0).
+unsafe fn proc_upload(gl: &Gl, g: &mut ObjGpu) {
+    (gl.glBindVertexArray)(g.vao);
+    if g.procs.is_empty() {
+        for i in 7..10 {
+            (gl.glDisableVertexAttribArray)(i);
+        }
+        return;
+    }
+    if g.pvbo == 0 {
+        (gl.glGenBuffers)(1, &mut g.pvbo);
+    }
+    (gl.glBindBuffer)(gl::ARRAY_BUFFER, g.pvbo);
+    (gl.glBufferData)(gl::ARRAY_BUFFER, std::mem::size_of_val(g.procs.as_slice()) as isize, g.procs.as_ptr() as *const c_void, gl::STATIC_DRAW);
+    let st = std::mem::size_of::<ProcVert>() as i32;
+    (gl.glVertexAttribPointer)(7, 4, gl::FLOAT, gl::FALSE, st, std::ptr::null());
+    (gl.glVertexAttribPointer)(8, 3, gl::FLOAT, gl::FALSE, st, 16 as *const c_void);
+    (gl.glVertexAttribPointer)(9, 3, gl::FLOAT, gl::FALSE, st, 28 as *const c_void);
+    for i in 7..10 {
+        (gl.glEnableVertexAttribArray)(i);
+    }
 }
 
 unsafe fn vert_layout(gl: &Gl) {

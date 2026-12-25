@@ -34,6 +34,7 @@ pub mod mdprint;
 #[allow(dead_code)]
 pub mod mesh;
 pub mod pack;
+pub mod proc;
 pub mod progress;
 #[allow(dead_code)]
 pub mod render;
