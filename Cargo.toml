@@ -3,7 +3,7 @@ name = "spi3derr"
 # the 3Draft / Spider-Paint date scheme (YY.M.DNNN): 26.11.30001 = 26.11.30.001
 version = "26.12.23001"
 edition = "2021"
-description = "spi3der in Rust: a dependency-free 3D workshop for 3Draft scenes in the terminal (a desktop program next)"
+description = "spi3der in Rust: a dependency-free 3D workshop for 3Draft scenes in the terminal or in a desktop window (--desk)"
 license = "MIT"
 authors = ["Vívó Péter"]
 repository = "https://github.com/Pengeszikra/spi3derr"
@@ -12,6 +12,13 @@ readme = "README.md"
 keywords = ["3d", "terminal", "3draft", "spider-paint", "modeling"]
 categories = ["command-line-utilities", "graphics"]
 include = ["src/**", "models/**", "help/**", "skills/**", "Cargo.toml", "README.md", "MODELING-SKILLS.md", "LICENSE", "DISCLAIMER.md", "DISCLAIMER.hu.md"]
+
+[features]
+default = ["desk"]
+# the desktop window (--desk): Cocoa or Xlib + GLX and OpenGL, opened at run time, no crates
+desk = []
+# type-checks the macOS window on another system (cargo check --features mac-check); it links only on macOS
+mac-check = ["desk"]
 
 [dependencies]
 

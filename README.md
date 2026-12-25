@@ -8,6 +8,7 @@ Deno version, and won the **Black Hole Benchmark** as `spid3err--opus`.
 ```sh
 cargo install spi3derr
 spi3derr                       # the globe
+spi3derr --desk                # in a desktop window, drawn on the GPU
 spi3derr UP-Explorer-deployed  # any scene of the model library, or a .3draft file
 spi3derr --pack models/ --to packed/   # v1 / v2 .3draft files rewritten in the compact v3 form (in place without --to)
 ```
@@ -97,9 +98,22 @@ cargo test --release                                          # 123 tests
 cargo test --release frame_bench -- --ignored --nocapture     # the frame time
 ```
 
-## Next: a desktop program
+## In a desktop window
 
-The same Rust code will also run as a standalone desktop program, with its own window instead of the terminal.
+`spi3derr --desk` opens the same workshop in its own window instead of the terminal, the picture drawn on the GPU (OpenGL):
+the same keys, commands, help, store, stories and MCP, with the HUD on at the start.
+
+```sh
+spi3derr --desk                               # the globe
+spi3derr --desk bridge --size 1600x1000       # a scene of the model library
+spi3derr --desk my.3draft --do "/fog 2k; /bg dusk"
+spi3derr --desk bridge --shot frame.png       # draw, save a PNG, quit
+```
+
+macOS (Cocoa) and Linux (Xlib + GLX), still without dependencies: the system's own libraries are opened only when the window
+is asked for. `SPI3DERR_FONT=20` sets the text's cell height in points. `cargo install spi3derr --no-default-features` builds
+the terminal program alone. The glyphs are DejaVu Sans Mono (Bitstream Vera / DejaVu licence) and emoji silhouettes from Noto
+Color Emoji (OFL).
 
 ## Tüskék és Gyökerek
 

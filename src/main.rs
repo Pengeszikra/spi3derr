@@ -2,6 +2,7 @@
 // workshop for 3Draft scenes in the terminal (first written as spid3err--opus from Spider-Paint v26.11.26003).
 //
 //   spi3derr [scene] [--once] [--cols N --rows N] [--store DIR | --no-store]
+//   spi3derr --desk [scene] …   (the same workshop in a desktop window, drawn on the GPU: see desk/mod.rs)
 //   spi3derr --md file.md [more.md …] [--width N] [--plain] [--no-images]
 //   spi3derr --mcp [scene]   (the MCP server on stdio: see mcp.rs)
 //   spi3derr --pack FILE.3draft | DIR … [--to DIR]   (v1 / v2 scene files rewritten in the compact v3 form: see pack.rs)
@@ -9,6 +10,7 @@
 // scene: a built-in model (globe, stars), a scene of the model library 3draft-models (bridge, lark-4, UP-Explorer-deployed…,
 // fetched with curl and kept), or a .3draft / .scene.json file. Default: globe.
 // --once (or a pipe): one frame printed, then out. ? in the program: the help.
+use spi3derr::args::Args;
 use spi3derr::{app, mcp, mdprint, pack, store, term, view};
 
 use std::io::{IsTerminal, Write};
@@ -35,33 +37,32 @@ fn main() {
         let scene = args.iter().find(|a| !a.starts_with("--")).cloned();
         std::process::exit(mcp::serve(scene));
     }
-    let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let flag = |name: &str| args.iter().any(|a| a == name);
-    let mut skip = vec![];
-    for n in ["--cols", "--rows", "--store"] {
-        if let Some(i) = args.iter().position(|a| a == n) {
-            skip.push(i + 1);
-        }
+    let desk = args.iter().any(|a| a == "--desk");
+    let args = Args::new(args);
+    if desk && !cfg!(feature = "desk") {
+        fail("this build has no desktop window (it was built without the Cargo feature `desk`)");
     }
-    let scene_arg = args.iter().enumerate().find(|(i, a)| !a.starts_with("--") && !skip.contains(i)).map(|(_, a)| a.clone()).unwrap_or_else(|| "globe".into());
     let scene = match {
-        let a = scene_arg.clone();
-        spi3derr::progress::blocking(format!("loading {scene_arg}"), move || app::load_scene(&a))
+        let a = args.scene.clone();
+        spi3derr::progress::blocking(format!("loading {a}"), move || app::load_scene(&a))
     } {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!("spi3derr: {e}");
-            std::process::exit(1);
-        }
+        Err(e) => fail(&e),
     };
-    let dir = if flag("--no-store") { None } else { opt("--store").map(std::path::PathBuf::from).or_else(store::default_dir) };
-    let st = store::Store::open(dir);
-    let mut a = app::App::new(scene, st);
+    let dir = if args.flag("--no-store") { None } else { args.opt("--store").map(std::path::PathBuf::from).or_else(store::default_dir) };
+    let mut a = app::App::new(scene, store::Store::open(dir));
+    #[cfg(feature = "desk")]
+    if desk {
+        if let Err(e) = spi3derr::desk::start(a, &args) {
+            fail(&e);
+        }
+        return;
+    }
     let tty = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
-    if flag("--once") || !tty {
+    if args.flag("--once") || !tty {
         let (c, r) = if tty { term::size() } else { (100, 32) };
-        let cols = opt("--cols").and_then(|v| v.parse().ok()).unwrap_or(c).max(10);
-        let rows = opt("--rows").and_then(|v| v.parse().ok()).unwrap_or(r.saturating_sub(1)).max(4);
+        let cols = args.opt("--cols").and_then(|v| v.parse().ok()).unwrap_or(c).max(10);
+        let rows = args.opt("--rows").and_then(|v| v.parse().ok()).unwrap_or(r.saturating_sub(1)).max(4);
         a.zen = true;
         a.line = app::Line::Idle;
         // the picture only: no status line, no box (zen draws rows - 1 picture rows and the box: drop the box)
@@ -75,10 +76,19 @@ fn main() {
     run(a);
 }
 
+fn fail(e: &str) -> ! {
+    eprintln!("spi3derr: {e}");
+    std::process::exit(1);
+}
+
 const USAGE: &str = "spi3derr: spider-paint in a terminal (Rust, no dependencies)
 
   spi3derr [scene] [--store DIR | --no-store]     the program (? inside: the help)
   spi3derr [scene] --once [--cols N --rows N]     one frame printed
+  spi3derr --desk [scene] [--size 1280x800] [--no-hud]   the program in a desktop window, drawn on the GPU
+      --do \"/fog 2k; /bg dusk\"                     commands at the start, as if typed
+      --cam ex,ey,ez,tx,ty,tz[,fov]              the eye, the point it looks at, the lens across the long side (°)
+      --shot frame.png [--frames N]              draw, save a PNG, quit
   spi3derr --md file.md [more…] [--width N] [--plain] [--no-images]   markdown in colour
   spi3derr --pack FILE.3draft | DIR … [--to DIR]   v1 / v2 scene files rewritten in the compact v3 form (in place, or into DIR)
   spi3derr --mcp [scene]                         the MCP server on stdio, for an AI (Copilot, Claude, Codex…): it steers
@@ -125,22 +135,7 @@ fn run(mut a: app::App) {
         if a.quit {
             break;
         }
-        a.poll();
-        let now = Instant::now();
-        let dt = (now - last).as_secs_f64().min(0.1);
-        last = now;
-        if a.tick(dt) {
-            a.dirty = true;
-            if a.tool.is_some() {
-                a.apply_tool();
-            }
-        }
-        if let app::Line::Note { until, .. } = a.line {
-            if until <= now {
-                a.line = app::Line::Idle;
-                a.dirty = true;
-            }
-        }
+        a.step(&mut last);
         let fast = a.in_motion();
         if a.fast && !fast {
             a.dirty = true; // (stopped: once more, sharp)

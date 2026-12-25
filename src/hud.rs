@@ -2,7 +2,7 @@
 // the background. Two sticks at the bottom (left: W A S D, right: R F and the turn), not keys but levels, as a game
 // controller's; between them the round keys (esc, U, tab, V, Q, 0, t, spc); at the top right zen and enter; at the top left
 // the modes that are on, as letters on colours; on the right the first materials (a tap paints the face under the cross,
-// a double tap the whole object; … the palette). The terminal starts without it, spi3desker with it.
+// a double tap the whole object; … the palette). The terminal starts without it, the window (--desk) with it.
 //
 // Everything is placed in cells (a cell is twice as high as wide, so a ring of r cells across is r / 2 rows high); the rims
 // are drawn on the overlays' layer (sharp in a window), the labels in the cells. The pointer is taken in cells too (a

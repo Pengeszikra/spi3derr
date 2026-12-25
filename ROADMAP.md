@@ -4,7 +4,7 @@ The full roadmap for the next `.3draft` format and the motion features lives in 
 
 ## spi3derr's part
 
-spi3derr is the independent Rust implementation (terminal now, desktop through spi3desker). It follows the spec (`FORMAT.md` in 3Draft) and must give the same results as 3Draft on the conformance fixtures in 3draft-models (`spec/fixtures/`). It stays dependency-free.
+spi3derr is the independent Rust implementation (terminal now, desktop window with `--desk`). It follows the spec (`FORMAT.md` in 3Draft) and must give the same results as 3Draft on the conformance fixtures in 3draft-models (`spec/fixtures/`). It stays dependency-free.
 
 - **Phase 1:** a line-by-line JSON Lines reader for v2 records; the compact mesh; v1 reading kept.
 - **Phase 2:** `ref` records, unit conversion, nested frames, camera-relative rendering.

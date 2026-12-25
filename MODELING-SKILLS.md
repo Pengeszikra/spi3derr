@@ -4,7 +4,7 @@ Agent instructions for modeling well with spi3der / Spider Paint / spi3derr: ori
 
 Where they are:
 
-- the files: `skills/<name>/SKILL.md`, built into spi3derr (and so spi3desker); the same skills are Claude plugin skills in spi3der (`plugins/spi3der/skills/`) and Spider Paint (`plugins/spider-paint/skills/`), there with those servers' step names in their shared constraints
+- the files: `skills/<name>/SKILL.md`, built into spi3derr; the same skills are Claude plugin skills in spi3der (`plugins/spi3der/skills/`) and Spider Paint (`plugins/spider-paint/skills/`), there with those servers' step names in their shared constraints
 - every MCP server of these programs: the `modeling_skill` tool (no name: the list; a name: the skill), the resources `skill://<name>`, and the prompts `<name>` (argument `brief`) for hosts that offer MCP prompts as commands (VS Code Copilot: `/mcp.spi3derr.low-poly-modeling`)
 - the server's instructions tell the AI to read the fitting skill before modeling and to finish with geometry-validation
 

@@ -76,7 +76,7 @@ pane of glass) is felt too: only an object made see-through with **O** lets the 
 ## A sky
 
 `stars` and `deepsky` are star maps: thousands of objects light years apart, drawn as points, each as bright as it looks
-from where you are (in the desktop window, spi3desker, as Spider Paint draws them: galaxies, black holes, planets, glows).
+from where you are (in the desktop window, `spi3derr --desk`, as Spider Paint draws them: galaxies, black holes, planets, glows).
 
 **A star map starts as a starship**, as in Spider Paint (`/vehicle starship · car · none` switches; 1 unit = 1 light year):
 

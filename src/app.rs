@@ -335,7 +335,7 @@ pub struct App {
     /// the MCP link: tool calls from `spi3derr --mcp` (None: the port was taken, or --once)
     pub mcp: Option<Receiver<crate::mcp::Call>>,
     pub mcp_port: u16,
-    /// a desktop window draws the picture itself (spi3desker, on the GPU): the grid leaves the picture's cells empty ('\0'),
+    /// a desktop window draws the picture itself (desk/, on the GPU): the grid leaves the picture's cells empty ('\0'),
     /// the software frame is still made (once a pixel) for the pointer, and what the overlays drew on it (the cursor, the
     /// ticks, the tools, the edit mode's points and lines) is kept in `overlay` as RGBA, transparent elsewhere
     pub gpu: bool,
@@ -362,7 +362,7 @@ pub struct App {
     /// the background jobs, each with how far it is (the bottom line shows it)
     jobs: Vec<(Receiver<Job>, crate::progress::Shared)>,
     job_tick: u64,
-    /// the HUD (/hud): the sticks, the round keys, the modes (off in the terminal at the start; spi3desker turns it on)
+    /// the HUD (/hud): the sticks, the round keys, the modes (off in the terminal at the start; --desk turns it on)
     pub hud: crate::hud::Hud,
     /// VV, the vector sketch (V V, /vv): its strokes, the preview, the virtual sphere
     pub vv: crate::vv_mode::Vv,
@@ -631,6 +631,26 @@ impl App {
         self.dirty = true;
     }
 
+    /// One turn of the program's loop, in the terminal and in the window: what arrived in the background, the time since
+    /// `last`, a note that has run out.
+    pub fn step(&mut self, last: &mut Instant) {
+        self.poll();
+        let now = Instant::now();
+        let dt = (now - *last).as_secs_f64().min(0.1);
+        *last = now;
+        if self.tick(dt) {
+            self.dirty = true;
+            if self.tool.is_some() {
+                self.apply_tool();
+            }
+        }
+        if let Line::Note { until, .. } = self.line {
+            if until <= now {
+                self.line = Line::Idle;
+                self.dirty = true;
+            }
+        }
+    }
     /// Time passes: the camera flies with its speed (round the target when there is one).
     pub fn tick(&mut self, dt: f64) -> bool {
         let hud = self.hud_tick(dt);
