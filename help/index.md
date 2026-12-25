@@ -10,7 +10,9 @@ in the store, and read this help (or any markdown file) in colour.
 ## Sections
 
 - [Flying and looking](flying.md)
+- [The HUD and the material panel](hud.md)
 - [Building](building.md)
+- [Demo: spots, tours](demo.md)
 - [Turning things (outside Q)](rotate.md)
 - [Edit mode (Q)](edit.md)
 - [The store (7)](store.md)
@@ -49,17 +51,33 @@ Move, turn, size the selection
 
 Text: words where you look
 
-### , .
+### < >
 
-Turn the selection 15° (with Shift 90°)
+Turn the selection 15°
 
 ### M
 
-Put down the brush: a store model, or a prism
+Put down the brush: a store model, or a prism; Shift+M takes the model under the cross as the brush
 
-### K, 7
+### Shift+K, 7
 
 Keep in the store; open the store
+
+### K
+
+The ruler
+
+### P, `,`
+
+The material panel; the same on the material under the cross
+
+### 0
+
+Orbit round what is in front
+
+### ;, ; ;
+
+Freeze; the stand (only looking round)
 
 ### Q
 

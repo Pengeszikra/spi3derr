@@ -10,7 +10,7 @@ Speed zero
 
 ### Arrow keys
 
-Turn the view 5° (Shift: 1°); a drag with the mouse does the same
+The same as W A S D (in the edit mode too); a drag with the mouse turns the view
 
 ### PgUp / PgDn, the wheel
 
@@ -46,7 +46,23 @@ The object under the cross (or the selection) is see-through: the pointer goes t
 
 ### Z
 
-Zen: only the picture
+Zen: only the picture (it closes the material panel); Z or Esc brings the rest back, with the HUD a click on the sleeping spider too
+
+### 0
+
+**Orbit mode**: round the middle of what is in front of the camera, as round a target; 0 again or Esc ends it
+
+### ;
+
+**Freeze**: everything stands still (stories, flying); again: it goes on
+
+### ; ;
+
+**The stand** (`/stand`): the eye stays where it is, only looking round: A D ← → turn, W S ↑ ↓ and the wheel zoom; Esc or ; ; away from it
+
+### . .
+
+Walk on the surface below (`/walk`)
 
 ### L
 
@@ -56,7 +72,7 @@ The light on / off, as in spider-paint: off, only what glows shows (emitting mat
 
 Glow on / off: emitting faces light what is near them (up to 16 lights, nearby lamps merged); a scene file's `view` sets both at the start
 
-### Shift+L
+### E, Shift+L
 
 The dark edge lines on / off
 

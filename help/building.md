@@ -2,7 +2,11 @@
 
 ### M
 
-Put the **brush** down at the cross: standing on the face under it (its up turned to the face), or in front of the camera over empty space. The brush is the model chosen in the store (Enter there), else a prism (a cube of the current material)
+Put the **brush** down at the cross: standing on the face under it (its up turned to the face), or in front of the camera over empty space. The brush is the model chosen in the store (Enter there), else a prism (a cube of the current material). With the HUD on the gizmo goes onto what was put down
+
+### Shift+M
+
+Take the model under the cross (its whole group) as the brush: **M** then puts down copies of it. Over nothing: the prism again
 
 ### click
 
@@ -15,7 +19,7 @@ Add / take the object under the cross (its whole group) to the selection
 ### Ctrl+G
 
 **Group**: what is selected becomes one group (`/group name` names it). From then on it is handled exactly as one object:
-a click, B, Tab, G R S, `, .`, the gizmo, Ctrl+D, Shift+X, K, `/lock` and the AI (MCP) all take the whole group. Groups
+a click, B, Tab, G R S, `< >`, the gizmo, Ctrl+D, Shift+X, Shift+K, `/lock` and the AI (MCP) all take the whole group. Groups
 nest: a group among the selected goes into the new one whole. **Q** on a group goes into it: there its parts (and the
 groups in it) are handled one by one, a yellow frame of ticks shows the group you are in, and what is put down lands in
 it; **Esc** (`/leave`) comes back out, a level at a time. `/ungroup` takes the group under the cross apart by one level,
@@ -29,9 +33,9 @@ it; **Esc** (`/leave`) comes back out, a level at a time. `/ungroup` takes the g
 
 **Size** the selection from its foot: move the pointer away or closer, X Y Z along one axis, type a factor, ← → steps of 10 %
 
-### , .
+### < >
 
-Turn the selection (or the object under the cross) 15° round the vertical axis, each round its own foot; with Shift (< >) 90°
+Turn the selection (or the object under the cross) 15° round the vertical axis, each round its own foot (90°: R, then ↑ or ↓)
 
 ### G G
 
@@ -49,7 +53,10 @@ it shrinks it, and a drag stays what it began as, however far it goes). A group 
 within reach is taken; a press further off turns the view as always. **Alt + dragging an arrow or the dot** drags a copy
 (the original stays); **Ctrl+D** puts a copy beside it on the surface and the gizmo goes onto the copy. Every drag is one
 undo step; Esc or Enter takes the gizmo off. One line of help stays at the top in the middle while a gizmo is on (not
-in zen, not on a narrow picture); the gizmo itself shows in zen too
+in zen, not on a narrow picture, not with the HUD); the gizmo itself shows in zen too.
+
+A **double click on an arrow or a ring** (of the free gizmo too) opens the box for the exact amount, `/by`: `2` (metres), `5cm`, `-1.5m`;
+`++ 2m` puts a copy 2 m further, `++ 2m x 3` three copies 2 m apart. On a ring degrees (`45`), on a sizing bar a factor (`1.5`)
 
 ### \\ (ű)
 
@@ -78,13 +85,21 @@ Duplicate: a copy that is moved at once (Esc takes the copy back)
 
 Delete the selection, or the object under the cross
 
-### K
+### Shift+K
 
 Keep the selection (or the object under the cross) in the [store](store.md)
 
+### K
+
+**The ruler**: a measuring rod from the surface under the cross, its length beside it. Drag an end: over a surface it sticks to it, over empty space it moves across the view; drag the rod to move it whole. With a target (T) the target's size along x, y and z shows too. K again or Esc puts it away (`/ruler`)
+
 ### P
 
-The material palette (a panel on the right)
+The [material panel](hud.md) on the right
+
+### ,
+
+Take the material under the cross and open the panel on it
 
 ### I
 
@@ -115,10 +130,18 @@ Shift+R and Shift+S always fly.
 
 ## The palette
 
-**P** opens it: ↑ ↓ choose a material (the one M, Q's new cube and Ctrl+click use), Tab chooses one of its values
-(metal, rough, alpha, emit, soft, thick, curve) and ← → change it (Shift: five steps). Enter paints the face under the cross (in Q: what is picked). Glass
+**P** opens the [material panel](hud.md): ↑ ↓ choose a material (the one M, Q's new cube and Ctrl+click use), Tab chooses one of its values
+(metal, rough, alpha, emit, soft, wall, frame, organic, curve, shader, colour) and ← → change it (Shift: bigger steps). Enter paints the face under the cross (in Q: what is picked). Glass
 and other materials with alpha below 1 are drawn see-through, emit makes a face glow. `/mat name #rrggbb` makes a new
 material or recolours one.
+
+## Shaders (procedural materials)
+
+A material can have a pattern computed from the point in space, so without a picture or UV map: **rust**, **marble**, **wood**,
+**granite**, **patina**, **worn** (paint chipped along the edges, grime in the creases); **cloud** and **foliage** fill a closed mesh with
+voxels instead (a cloud, the crown of a tree). `/proc rust seed 7 scale 0.3 amount 0.6`, the panel's **shader** row, or an AI's
+`material` tool sets it; `/proc demo` puts a sample of each beside the scene. The window draws them in full; the terminal draws
+the same patterns by the pixel, a crown as leaf blocks on its surface and a cloud as a thin see-through body.
 
 ## Walls, rods, frames, smooth surfaces
 

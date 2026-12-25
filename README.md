@@ -42,8 +42,18 @@ with the light off (**L**) only what glows shows.
 
 ![Wyoming, the light off: only the lamps](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/glow.png)
 
+**Shaders without pictures.** `/proc rust`, `marble`, `wood`, `granite`, `patina`, `worn`: patterns computed from the point in
+space; `cloud` and `foliage` fill a closed mesh with voxels. `/proc demo` shows them all.
+
+![Procedural materials: rust, marble, wood, granite, patina, worn paint, a cloud and trees](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/desk-proc.png)
+
+**Show it.** `/spot name` keeps places of the camera with the scene, **`/demo`** shows the scene at them and changes nothing,
+`/demo tour` flies through them, `/demo-save` and `/tour-save` make a file that opens that way (in Spider Paint too).
+
+**Measure, exactly.** **K** the ruler, a double click on a gizmo's arrow the exact distance (`5cm`, `++ 2m x 3` for copies).
+
 **Build.** **M** puts a model down on the face under the cursor, **G** **R** **S** move, turn and size (axes, typed
-values), **Q** edits points, lines and faces (extrude, fill, flip), **P** the palette, **U** undo. The store (**7**)
+values), **Q** edits points, lines and faces (extrude, fill, flip), **P** the material panel, **U** undo. The store (**7**)
 keeps models as plain 3Draft files, and shows the library too.
 
 ![The store: a library model as the brush](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/store.png)
@@ -98,7 +108,7 @@ About 60 frames a second in the terminal: points are projected once per object, 
 picture is drawn twice as fine when still, once a pixel while moving. The globe takes ~2.7 ms a frame at 120 × 40.
 
 ```sh
-cargo test --release                                          # 123 tests
+cargo test --release                                          # 155 tests
 cargo test --release frame_bench -- --ignored --nocapture     # the frame time
 ```
 
@@ -106,7 +116,10 @@ cargo test --release frame_bench -- --ignored --nocapture     # the frame time
 
 spi3derr is a desktop application too: `spi3derr --desk` opens the same workshop in its own window instead of the terminal,
 the picture drawn on the GPU (OpenGL), sharp at the screen's full resolution: the same keys, commands, help,
-store, stories and MCP, with the HUD on at the start.
+store, stories and MCP, with Spider Paint's HUD on at the start: two sticks, one line of keys, the materials (a press, then
+a click paints), the pipette, and the material panel (**P**).
+
+![The HUD and the material panel](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/desk-panel.png)
 
 ```sh
 spi3derr --desk                               # the globe

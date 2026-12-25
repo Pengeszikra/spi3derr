@@ -97,7 +97,7 @@ A model file by its address: OBJ (+ the MTL and textures beside it), glTF, GLB, 
 
 A molecule from the Protein Data Bank: the real atom coordinates as spheres (CPK colours, one object an element) and the bonds in two objects: stated by the file, and worked out from distance (two materials); 1 unit = 1 nm
 
-### `/vehicle starship · car · none`
+### `/vehicle starship · car · none`, `/drive-starship`
 
 How the camera moves: the **starship** (a star map starts as one: speed levels scaled by the nearest surface, T turns to a target and brakes there, see [Flying](flying.md)), the car, or the plain camera
 
@@ -105,9 +105,9 @@ How the camera moves: the **starship** (a star map starts as one: speed levels s
 
 **Drive a car** on the scene's ground (1 unit = 1 m), as in spider-paint: **↑** / W gas, **↓** / S brake and, once stopped, reverse, **← →** / A D steer, **Space** handbrake, **Esc** (or `/drive` again) gets out. With the HUD a see-through steering wheel stands above the round keys, turned as the front wheels are. The car keeps to the highest not-steep surface under it (it climbs slopes and kerbs, not walls); the faster, the less the wheels turn. The terminal never says when a key is let go, so a press holds for half a second and each repeat a little more; a key already held (↑) stays held while another (←) repeats
 
-### `/stand`
+### `/stand`, `/stand off`
 
-**Stand** at a person's eye height (1.62 m) over the surface below the eye and look round; the keys go on flying
+The stand (; ;): the eye stays here, only looking round and zooming
 
 ### `/walk` (or `. .`)
 
@@ -145,13 +145,53 @@ The target (or the model under the cross, its whole group) is **locked**: it can
 
 Whether this spi3derr listens for an AI (127.0.0.1:7373): see [MCP](mcp.md)
 
-### `/outline [on\|off]`
+### `/edges [on\|off]`, `/outline`
 
 The edge lines (off at the start, as in spider-paint)
 
 ### `/hud [on\|off]`
 
-The HUD, as Spider Paint's: see-through rims in an ink that shows on the background. Two sticks at the bottom (left: W A S D, right: R F up and down, sideways turns the view; levels as a controller's, not key presses), the round keys between them (esc U tab V Q 0 t spc, and on top Spider-Diorama's: G the gizmo on the model under the cross, c+D Ctrl+D (with the gizmo on: alt, the next drag of an arrow or the dot drags a copy), YY the blade, . fill / cut / stand), zen and enter at the top right, the modes that are on as letters on colours at the top left (Q 1 2 3 T G R S / P 7 CAR WALK GG blade), the first materials on the right (a click paints the face under the cross, a double click the whole object; … the palette). Off in the terminal at the start; the desktop window (`spi3derr --desk`) starts with it
+The [HUD](hud.md): sticks, a line of keys, materials. The window starts with it, the terminal without
+
+### `/palette [on\|off]`, `/zen [on\|off]`
+
+The material panel (P); only the picture (Z)
+
+### `/proc rust [seed n] [scale x] [amount 0..1] [edge w]`, `/proc off`, `/proc demo`
+
+The current material's [shader](building.md): rust, marble, wood, granite, patina, worn, cloud, foliage; alone it says the one it has. `demo`: a sample of each beside the scene
+
+### `/spot name`, `/spot-go name`, `/spot-delete name`, `/spots`, `/spot-time`
+
+Camera places kept with the scene: see [Demo](demo.md)
+
+### `/demo`, `/demo tour`, `/demo story`, `/demo off`, `/demo-save name`, `/tour-save name`
+
+Show the scene at its spots, only moving round: see [Demo](demo.md)
+
+### `/ruler`, `/freeze`, `/light`, `/glow`
+
+The ruler (K), the freeze (;), the light (L) and the glow (C); `on` or `off` sets them
+
+### `/by 2m`, `/by ++ 2m x 3`
+
+With the gizmo on: the exact distance along the arrow double-clicked last (a ring: degrees, a sizing bar: a factor); `++` copies
+
+### `/add prism · box · cylinder · cone · pyramid · sphere [size]`
+
+A shape of the current material at the cross, with the gizmo on it; M puts down more
+
+### `/go name`, `/go x y z`
+
+Target an object, or put the camera at a point
+
+### `/png [width] [name]`
+
+The picture of the view into a PNG file (the terminal's renderer; 1600 wide by default)
+
+### `/clear`, `/ver`
+
+Forget the VV sketch; the version
 
 ### `/vv`, `/vv off`, `/vv clear`, `/vv tol <x>`, `/vv cell <x>`, `/vv radius <r>`, `/vv sphere`, `/vv extrude <d> [normal\|radial\|directional]`
 

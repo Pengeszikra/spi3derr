@@ -84,15 +84,12 @@ impl App {
             self.ruler = None;
             return self.note("ruler off");
         }
-        let Some(fr) = self.frame.as_ref() else { return };
         let (at, up) = self.drop_point();
         let stuck = self.aim_hit().is_some_and(|h| h.0 >= 0);
         let (r, _, _) = self.cam.basis();
         // the other end: about a quarter of the view to the right, along the surface
         let right = if stuck { norm(sub(r, mul(up, dot(r, up)))) } else { r };
-        let (a, b) = (fr.cam.project(at), fr.cam.project(add(at, right)));
-        let px = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-        let l = if px > 1e-9 && a.2 > 0.0 { nice(fr.img.w as f64 / 8.0 / px) } else { 1.0 };
+        let l = nice((len(sub(at, self.cam.eye)) * (self.cam.fov / 2.0).tan() * 0.5).max(1e-6));
         self.ruler = Some(Ruler { ends: [at, add(at, mul(right, l))], drag: None });
         self.note(format!("ruler: {} · drag an end (it sticks to surfaces) or the rod · K or Esc puts it away", length(l)));
     }
@@ -439,7 +436,11 @@ impl App {
         }
         self.imported = Some((vec![o], vec![], kind.clone()));
         self.brush = Some("import:last".into());
+        let empty = self.scene.objects.is_empty();
         self.put_brush();
+        if empty {
+            self.fit();
+        }
         if !self.scene.objects.is_empty() {
             self.gg_on(self.scene.objects.len() - 1);
         }

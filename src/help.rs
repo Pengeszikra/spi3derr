@@ -9,6 +9,8 @@ use crate::term::{Cell, Grid, Key};
 pub const FILES: &[(&str, &str)] = &[
     ("index.md", include_str!("../help/index.md")),
     ("flying.md", include_str!("../help/flying.md")),
+    ("hud.md", include_str!("../help/hud.md")),
+    ("demo.md", include_str!("../help/demo.md")),
     ("building.md", include_str!("../help/building.md")),
     ("rotate.md", include_str!("../help/rotate.md")),
     ("edit.md", include_str!("../help/edit.md")),
@@ -249,7 +251,7 @@ mod tests {
         h.open("rotate.md", None);
         h.draw(&mut g, 0, 20);
         let row: String = (0..60).map(|x| g.get(x, 0).ch).collect();
-        assert!(row.contains("Help"));
+        assert!(row.contains("Turning things"), "{row}"); // (the row is scrolled to the section that is open)
         h.scroll(5, 20);
         h.draw(&mut g, 0, 20);
         assert!(matches!(h.key(Key::Esc, 20), Answer::Close));
