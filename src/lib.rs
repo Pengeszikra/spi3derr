@@ -26,6 +26,7 @@ pub mod kernel;
 pub mod library;
 #[allow(dead_code)]
 pub mod json;
+pub mod mat_panel;
 pub mod math;
 pub mod mcp;
 #[allow(dead_code)]

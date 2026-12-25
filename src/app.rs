@@ -282,7 +282,6 @@ pub struct Frame {
 
 pub const STEP_KEYS: &str = "wasdrf";
 /// The rows of the material panel (P).
-pub const PROPS: [&str; 7] = ["metal", "rough", "alpha", "emit", "soft", "thick", "curve"];
 
 pub struct App {
     pub scene: Scene,
@@ -574,13 +573,24 @@ impl App {
 
     /// Is the bottom line shown? Only while it has something: the Enter box, a note, the help's keys, the scene list.
     pub fn bottom_shown(&self) -> bool {
-        self.help_on || self.picker.is_some() || !self.jobs.is_empty() || matches!(&self.line, Line::Prompt { .. }) || matches!(&self.line, Line::Note { until, .. } if *until > Instant::now())
+        // (with the HUD on a note goes to its quiet line)
+        let note = matches!(&self.line, Line::Note { until, .. } if *until > Instant::now()) && !(self.hud_shown() && !self.zen);
+        self.help_on || self.picker.is_some() || !self.jobs.is_empty() || matches!(&self.line, Line::Prompt { .. }) || note
     }
 
     /// The picture's rows: all of them; the status line lies over its top row, the bottom line (when shown) over its last, so
     /// the picture keeps its size when a note comes and goes.
     pub fn picture_rows(&self, rows: usize) -> usize {
         rows
+    }
+
+    /// Zen: only the model (it closes the panel; opened again it stays).
+    pub fn set_zen(&mut self, on: bool) {
+        self.zen = on;
+        if on {
+            self.palette_open = false;
+        }
+        self.dirty = true;
     }
 
     /// The field of view across the picture's shorter side (`w` × `h`), whichever way the lens is counted.
@@ -2366,51 +2376,6 @@ impl App {
 
     // ---- the palette panel
 
-    fn palette_key(&mut self, k: Key) -> bool {
-        let n = self.scene.palette.len();
-        match k {
-            Key::Up => self.mat = (self.mat + n - 1) % n,
-            Key::Down => self.mat = (self.mat + 1) % n,
-            Key::Tab => self.prop = (self.prop + 1) % PROPS.len(),
-            Key::BackTab => self.prop = (self.prop + PROPS.len() - 1) % PROPS.len(),
-            Key::Left | Key::Right | Key::ShiftLeft | Key::ShiftRight => {
-                let d = match k {
-                    Key::Left => -0.05,
-                    Key::Right => 0.05,
-                    Key::ShiftLeft => -0.25,
-                    _ => 0.25,
-                };
-                self.push_undo();
-                let m = &mut self.scene.palette[self.mat];
-                if self.prop == 5 {
-                    // (the thickness: a slider from 1 mm to 100 000 km, two digits; from none it starts at 1 cm)
-                    use crate::thick::{slider_to_thick, thick_to_slider};
-                    let s = thick_to_slider(m.thick);
-                    m.thick = if s == 0.0 && d > 0.0 { 0.01 } else if s + d * 0.4 < 0.0005 { 0.0 } else { slider_to_thick(s + d * 0.4) };
-                    self.dirty = true;
-                    return true;
-                }
-                let v = match self.prop {
-                    0 => &mut m.metal,
-                    1 => &mut m.rough,
-                    2 => &mut m.alpha,
-                    3 => &mut m.emit,
-                    6 => &mut m.curve,
-                    _ => &mut m.soft,
-                };
-                let max = if self.prop == 3 { 5.0 } else { 1.0 };
-                *v = ((*v + d) * 100.0).round() / 100.0;
-                *v = v.clamp(0.0, max);
-            }
-            Key::Enter if self.edit.as_ref().is_some_and(|e| !e.sel.is_empty(e.mode)) => self.paint_picked(),
-            Key::Enter => self.paint(false),
-            Key::Esc | Key::Char('p') => self.palette_open = false,
-            _ => return false,
-        }
-        self.dirty = true;
-        true
-    }
-
     // ---- the Enter box
 
     pub fn submit(&mut self, text: String) {
@@ -2936,6 +2901,11 @@ impl App {
                 self.dirty = true;
             }
             "hud" => self.hud_command(&arg),
+            "zen" => self.set_zen(match arg.trim() {
+                "on" => true,
+                "off" => false,
+                _ => !self.zen,
+            }),
             "vv" => self.vv_command(&arg),
             "sketch" => self.sketch_command(&arg),
             "outline" | "edges" => {
@@ -2982,19 +2952,7 @@ impl App {
                     self.mat = k;
                     if let Some(h) = hex {
                         self.push_undo();
-                        self.scene.palette[k].color = h.clone();
-                        for o in &mut self.scene.objects {
-                            for f in &mut o.mesh.faces {
-                                if f.mat.as_deref() == Some(name) {
-                                    f.color = Some(h.clone());
-                                }
-                            }
-                            let els = o.mesh.edges.iter_mut().map(|e| (&e.mat, &mut e.color)).chain(o.mesh.points.iter_mut().map(|p| (&p.mat, &mut p.color)));
-                            for (_, c) in els.filter(|x| x.0.as_deref() == Some(name)) {
-                                *c = None;
-                            }
-                        }
-                        self.dirty = true;
+                        self.recolour(k, &h);
                     }
                     self.note(format!("material {name}"));
                 } else {
@@ -3382,6 +3340,16 @@ impl App {
             }
             return;
         }
+        // Esc ends P mode and the pipette before anything else, then zen
+        if k == Key::Esc && !self.help_on && self.picker.is_none() {
+            if self.hud.paint || self.hud.pick {
+                return self.paint_mode(false);
+            }
+            if self.zen && self.tool.is_none() {
+                self.zen = false;
+                return;
+            }
+        }
         if self.in_demo() && !self.help_on && !self.demo_key(k) {
             return;
         }
@@ -3578,7 +3546,7 @@ impl App {
                     (None, None) => None,
                 };
             }
-            Key::Char('z') => self.zen = !self.zen,
+            Key::Char('z') => self.set_zen(!self.zen),
             Key::Char('0') => self.orbit_key(),
             // ; ; (twice quickly): the stand here, or away from it
             Key::Char(';') if self.last_key.is_some_and(|(lk, t)| lk == Key::Char(';') && t.elapsed().as_millis() < 450) => {
@@ -3644,7 +3612,7 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.gg_tag_mouse(b, x, y, release) || self.hud_mouse(b, x, y, release) {
+        if self.panel_mouse(b, x, y, release) || self.gg_tag_mouse(b, x, y, release) || self.hud_mouse(b, x, y, release) {
             self.dirty = true;
             return;
         }
@@ -3769,6 +3737,10 @@ impl App {
                 let double = self.last_click.is_some_and(|(cx, cy, t)| cx == x && cy == y && t.elapsed().as_millis() < 400);
                 self.last_click = Some((x, y, Instant::now()));
                 let Some((px, py)) = px else { return };
+                if self.paint_click() {
+                    self.dirty = true;
+                    return;
+                }
                 if self.edit.is_some() {
                     self.edit_click(px, py, shift);
                     return;
@@ -5155,15 +5127,15 @@ mod tests {
         assert!(a.vel[1] > 0.0);
         a.mouse_ev(0, x, y, true);
         // a round key: Q edits (the globe under the cross)
-        let q = l.keys.iter().find(|k| k.label == "Q").unwrap().ring;
-        let (x, y) = at(q.cx, q.cy);
+        let q = l.keys.iter().find(|k| k.label == "Q").unwrap();
+        let (x, y) = (q.x + 1, q.y);
         a.mouse_ev(0, x, y, false);
         a.mouse_ev(0, x, y, true);
         assert!(a.edit.is_some(), "Q from the HUD edits");
         assert!(a.hud_modes().iter().any(|(m, _)| m == "Q"));
         let g = a.draw(120, 40);
         let row: String = (0..g.w).map(|x| g.get(x, 1).ch).collect();
-        assert!(row.contains(" Q ") && row.contains("[enter]") && row.contains("[zen]"), "{row}");
+        assert!(row.contains(" Q ") && row.contains("↵ Enter") && row.contains("Zz"), "{row}");
         // [enter] opens the Enter box
         let e = &l.top[1];
         a.mouse_ev(0, e.x + 2, e.y, false);

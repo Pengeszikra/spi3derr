@@ -247,7 +247,7 @@ impl App {
         self.pic_rect = (sw, 0, pw, ph);
         self.picture(&mut g, sw, pw, ph);
         if self.palette_open {
-            self.palette_panel(&mut g, sw, pw, ph);
+            self.material_panel(&mut g, sw, pw, ph);
         }
         if sw > 0 {
             self.store_pane(&mut g, sw, ph - usize::from(self.bottom_shown()));
@@ -255,7 +255,8 @@ impl App {
         if self.player.is_some() {
             self.captions(&mut g, sw, pw, ph);
         }
-        if !self.zen && !self.in_demo() {
+        let quiet = self.hud_shown() && !self.zen;
+        if !self.zen && !self.in_demo() && !quiet {
             self.status_line(&mut g, sw, 0);
         }
         self.spot_bar(&mut g, sw);
@@ -266,6 +267,8 @@ impl App {
         }
         if self.bottom_shown() {
             self.bottom_line(&mut g);
+        } else if quiet {
+            self.quiet_line(&mut g, sw);
         }
         g
     }
@@ -766,6 +769,45 @@ impl App {
         }
     }
 
+    /// What goes on, in a few words (the HUD's last row; its keys are on the HUD).
+    pub(crate) fn quiet_text(&self) -> String {
+        if let Some(t) = &self.tool {
+            return if t.typed.is_empty() { t.said.clone() } else { format!("{} · typed {}", t.said, t.typed) };
+        }
+        let name = |i: usize| self.scene.objects.get(i).map(|o| o.name.as_str()).unwrap_or("");
+        if let Some(e) = &self.edit {
+            return format!("edit {} · {} selected", name(e.obj), e.sel.count(e.mode));
+        }
+        let mut v = vec![];
+        if let Some(p) = &self.player {
+            v.push(format!("{} {:.1} / {:.1} s", if p.playing { "▶" } else { "❚❚" }, p.t / 1000.0, p.story.duration / 1000.0));
+        }
+        if let Some(sh) = self.ship.as_ref().filter(|_| self.car.is_none()) {
+            v.push(format!("{}/s", crate::ship::ly_text(sh.speed)));
+        } else {
+            let speed = len(self.flight());
+            if speed > 0.0 {
+                v.push(if self.scene.metric() { kmh(speed) } else { format!("{} u/s", short(speed)) });
+            }
+        }
+        if let Some(t) = self.target {
+            v.push(format!("◎ {}", self.tgt_name(t)));
+            if let Some(p) = self.tgt_pos(t).filter(|_| self.ship.is_none()) {
+                let d = len(sub(p, self.cam.eye));
+                v.push(if self.scene.metric() { metres(d) } else { short(d) });
+            }
+        }
+        if !self.scope.is_empty() {
+            v.push(format!("in {}", self.scope.join("/")));
+        }
+        if !self.sel.is_empty() {
+            v.push(format!("{} selected", self.selected_units()));
+        } else if let Some(i) = self.hover {
+            v.push(format!("◉ {}", name(i)));
+        }
+        v.join(" · ")
+    }
+
     fn status_line(&self, g: &mut Grid, x0: usize, y: usize) {
         let w = g.w - x0;
         g.fill(x0, y, w, 1, BAR);
@@ -873,53 +915,6 @@ impl App {
                 let hint = if self.help_on { "Enter: find / commands · ← → sections · ↑ ↓ PgUp PgDn scroll · Esc back" } else { "Enter: find / commands (/l /w /store /rot /md /help …) · ? help · 7 store · P palette · Ctrl+C quit" };
                 g.text(1, y, hint, DIM, [16, 17, 19], w - 1);
             }
-        }
-    }
-
-    fn palette_panel(&self, g: &mut Grid, x0: usize, pw: usize, ph: usize) {
-        let w = 30.min(pw);
-        let px = x0 + pw - w;
-        let pal = &self.scene.palette;
-        g.fill(px, 0, w, ph, PANEL);
-        g.text(px, 0, &fit(" materials · P closes", w), TEXT, [34, 37, 43], w);
-        let props = crate::app::PROPS;
-        let room = ph.saturating_sub(1 + props.len() + 3).max(1);
-        let first = if pal.len() <= room { 0 } else { self.mat.saturating_sub(room / 2).min(pal.len() - room) };
-        let mut y = 1;
-        for (k, m) in pal.iter().enumerate().skip(first).take(room) {
-            let on = k == self.mat;
-            let (fg, bg) = if on { ([4, 20, 36], BLUE) } else { (TEXT, PANEL) };
-            g.fill(px, y, w, 1, bg);
-            let c = m.rgb();
-            g.set(px + 1, y, Cell { fg: c, bg, ch: '█', bold: false });
-            g.set(px + 2, y, Cell { fg: c, bg, ch: '█', bold: false });
-            g.text(px + 4, y, &fit(&m.name, w - 5), fg, bg, w - 5);
-            y += 1;
-        }
-        y += 1;
-        let m = &pal[self.mat];
-        let vals = [m.metal, m.rough, m.alpha, m.emit / 5.0, m.soft, crate::thick::thick_to_slider(m.thick), m.curve];
-        let shown = [m.metal, m.rough, m.alpha, m.emit, m.soft, 0.0, m.curve];
-        for (k, p) in props.iter().enumerate() {
-            if y >= ph {
-                break;
-            }
-            let on = k == self.prop;
-            let bg = if on { [34, 37, 43] } else { PANEL };
-            g.fill(px, y, w, 1, bg);
-            g.text(px + 1, y, &format!("{p:<5}"), if on { TEXT } else { DIM }, bg, 6);
-            let long = *p == "thick"; // (a length: "2.5 cm")
-            let bw = w.saturating_sub(if long { 17 } else { 13 });
-            let fill = (vals[k].clamp(0.0, 1.0) * bw as f64).round() as usize;
-            for i in 0..bw {
-                g.set(px + 7 + i, y, Cell { fg: if i < fill { [230, 196, 120] } else { [52, 55, 62] }, bg, ch: '▬', bold: false });
-            }
-            g.text(px + 8 + bw, y, &if long { crate::thick::length_text(m.thick) } else { format!("{:.2}", shown[k]) }, TEXT, bg, if long { 9 } else { 5 });
-            y += 1;
-        }
-        if y + 1 < ph {
-            g.text(px, ph - 2, &fit(" ↑↓ material · Tab value", w), DIM, PANEL, w);
-            g.text(px, ph - 1, &fit(" ←→ change · Enter/Ctrl+click paint", w), DIM, PANEL, w);
         }
     }
 

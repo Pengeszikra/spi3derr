@@ -698,7 +698,7 @@ impl App {
                 }
             }
         };
-        if pw >= 70 {
+        if pw >= 70 && !self.hud.on {
             let help = self.gg_help();
             let n = help.chars().count();
             let s: String = if n > pw.saturating_sub(2) { help.chars().take(pw.saturating_sub(2)).collect() } else { help };

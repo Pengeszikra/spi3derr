@@ -1,8 +1,9 @@
-// The HUD (/hud, /hud off), as Spider Paint's: see-through buttons drawn only by their rim and label, in an ink that shows on
+// The HUD (/hud, /hud off), as Spider Paint's: flat, see-through, drawn only by its labels and rims, in an ink that shows on
 // the background. Two sticks at the bottom (left: W A S D, right: R F and the turn), not keys but levels, as a game
-// controller's; between them the round keys (esc, U, tab, V, Q, 0, t, spc); at the top right zen and enter; at the top left
-// the modes that are on, as letters on colours; on the right the first materials (a tap paints the face under the cross,
-// a double tap the whole object; … the palette). The terminal starts without it, the window (--desk) with it.
+// controller's; between them one line of keys: Esc Tab | Q V T M G | 0 Spc | U … (… shows the rarer ones, ▾ folds the keys and
+// the sticks away); at the top right Zz (zen) and Enter; at the top left the modes that are on, as letters on colours; on the
+// right the materials used most (a tap: P mode, a click paints then), … the material panel (mat_panel.rs) and the pipette.
+// The last row says quietly what is going on. The terminal starts without it, the window (--desk) with it.
 //
 // Everything is placed in cells (a cell is twice as high as wide, so a ring of r cells across is r / 2 rows high); the rims
 // are drawn on the overlays' layer (sharp in a window), the labels in the cells. The pointer is taken in cells too (a
@@ -33,7 +34,19 @@ pub struct Hud {
     pub grab: Option<Grab>,
     /// where each stick is held, -1 … 1 across and up
     pub stick: [[f64; 2]; 2],
-    last_swatch: Option<(usize, Instant)>,
+    /// the line of keys shows the rarer ones too (…); the keys and the sticks are folded away (▾); so are the squares (›)
+    pub open: bool,
+    pub folded: bool,
+    pub side: bool,
+    /// P mode: a click paints; the pipette: a click takes the material; the click before (the object, when)
+    pub paint: bool,
+    pub pick: bool,
+    pub last_paint: Option<(usize, Instant)>,
+    /// the material panel's slider being dragged, and the colour as it was set there (a grey keeps its hue)
+    pub slide: Option<crate::mat_panel::Row>,
+    pub hsv: Option<[f64; 3]>,
+    /// the materials by how much they are used, for (the edits, the objects, the materials) then
+    pub used: std::cell::RefCell<((u64, usize, usize), Vec<usize>)>,
     /// the c+D key with the gizmo on is "alt": the next drag of an arrow or the dot drags a copy
     pub alt: bool,
 }
@@ -53,13 +66,6 @@ impl Ring {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Btn {
-    pub label: &'static str,
-    pub key: Key,
-    pub ring: Ring,
-}
-
 /// A text button: its cells (x, y, w) and the key.
 #[derive(Clone, Debug)]
 pub struct Tag {
@@ -72,57 +78,105 @@ pub struct Tag {
 
 #[derive(Clone, Debug)]
 pub struct Layout {
-    pub sticks: [Ring; 2],
-    pub keys: Vec<Btn>,
+    /// (none: folded away)
+    pub sticks: Vec<Ring>,
+    pub keys: Vec<Tag>,
+    /// the bars between the groups of keys (x, y)
+    pub bars: Vec<(usize, usize)>,
     pub top: Vec<Tag>,
-    /// the swatches: the material and its cell (x, y), two cells wide; then the palette's … (x, y)
+    /// the squares: the material and its cell (x, y), two cells wide; then the panel's …, the pipette, and the fold
     pub swatches: Vec<(usize, usize, usize)>,
     pub more: (usize, usize),
+    pub pip: (usize, usize),
+    pub side: (usize, usize),
 }
 
-/// Where everything is in a picture pw × ph cells.
-pub fn layout(pw: usize, ph: usize, mats: usize) -> Layout {
+/// What the layout depends on besides the size.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Flags {
+    pub open: bool,
+    pub folded: bool,
+    pub side: bool,
+    pub gizmo: bool,
+    pub blade: bool,
+}
+
+/// Where everything is in a picture pw × ph cells; `mats`: the materials to show, the first ones first.
+pub fn layout(pw: usize, ph: usize, mats: &[usize], fl: Flags) -> Layout {
     let (w, h) = (pw as f64, ph as f64);
-    let yb = h - 2.0; // (the last row: the bottom line may lie there)
-    let rs = (w * 0.085).clamp(5.0, 14.0);
-    let sy = yb - rs / 2.0;
-    let sticks = [Ring { cx: 2.0 + rs, cy: sy, r: rs }, Ring { cx: w - 6.0 - rs, cy: sy, r: rs }];
-    // the round keys: two organic rows of four between the sticks (above them when there is no room)
-    let rb = 2.6;
-    let step = 6.6;
-    let room = sticks[1].cx - sticks[1].r - (sticks[0].cx + sticks[0].r);
-    let (mid, base) = if room >= 4.0 * step + 1.0 { ((sticks[0].cx + sticks[1].cx) / 2.0, yb - 1.0) } else { (w / 2.0, sy - rs / 2.0 - 2.0) };
-    // the top row (from Spider-Diorama): G (the gizmo), c+D (Ctrl+D; "alt" while the gizmo is on), YY (the blade), . (fill,
-    // cut, stand)
-    let rows: [[(&'static str, Key, f64); 4]; 3] = [
-        [("G", Key::Char('g'), 0.2), ("c+D", Key::Ctrl('d'), -0.2), ("YY", Key::Char('y'), 0.2), (".", Key::Char('.'), 0.5)],
-        [("U", Key::Char('u'), 0.3), ("Q", Key::Char('q'), -0.3), ("t", Key::Char('t'), 0.3), ("tab", Key::Tab, 0.6)],
-        [("esc", Key::Esc, 0.4), ("V", Key::Char('v'), -0.2), ("0", Key::Char('0'), 0.4), ("spc", Key::Char(' '), 0.7)],
-    ];
-    let mut keys = vec![];
-    for (ri, row) in rows.iter().enumerate() {
-        for (ci, (label, key, dy)) in row.iter().enumerate() {
-            let cx = mid + (ci as f64 - 1.5) * step + if ri == 2 { 1.2 } else if ri == 1 { -1.2 } else { 0.0 };
-            let cy = base - [6.4, 3.2, 0.4][ri] + dy;
-            keys.push(Btn { label, key: *key, ring: Ring { cx, cy, r: rb } });
+    let ky = ph.saturating_sub(3); // (the last row: the quiet line)
+    const BAR: (&str, Key) = ("|", Key::Esc);
+    let mut items: Vec<(&'static str, Key)> = vec![];
+    if !fl.folded {
+        items.extend([("Esc", Key::Esc), ("Tab", Key::Tab), BAR]);
+        items.extend([("Q", Key::Char('q')), ("V", Key::Char('v')), ("T", Key::Char('t')), ("M", Key::Char('m')), ("G", Key::Char('g')), BAR]);
+        items.extend([("0", Key::Char('0')), ("Spc", Key::Char(' ')), BAR, ("U", Key::Char('u'))]);
+        if fl.blade {
+            items.push((".", Key::Char('.')));
+        } else if fl.open {
+            items.push(("blade", Key::Char('y')));
         }
+        if fl.open || fl.gizmo {
+            items.push(("c+D", Key::Ctrl('d')));
+        }
+        if fl.open {
+            items.extend([("sh+X", Key::Char('X')), ("7", Key::Char('7'))]);
+        }
+        items.push(("…", Key::Esc));
     }
-    let ew = 7; // "[enter]"
-    let zw = 5; // "[zen]"
+    items.push((if fl.folded { "▴" } else { "▾" }, Key::Esc));
+    let total = |pad: usize| items.iter().map(|i| if i.0 == "|" { 1 } else { i.0.chars().count() + pad }).sum::<usize>();
+    let rs = (w * 0.085).clamp(5.0, 14.0).min(h * 0.4);
+    // between the sticks when there is room, else under them (closer together when even that is narrow)
+    let room = pw.saturating_sub(2 * (2 * rs as usize + 5));
+    let between = total(2) <= room;
+    let pad = if between || total(2) <= pw { 2 } else { 1 };
+    let sy = if between || fl.folded { h - 2.0 - rs / 2.0 } else { ky as f64 - 0.5 - rs / 2.0 };
+    let sticks = if fl.folded { vec![] } else { vec![Ring { cx: 2.0 + rs, cy: sy, r: rs }, Ring { cx: w - 2.0 - rs, cy: sy, r: rs }] };
+    let mut x = pw.saturating_sub(total(pad)) / 2;
+    let (mut keys, mut bars) = (vec![], vec![]);
+    for (label, key) in items {
+        if label == "|" {
+            bars.push((x, ky));
+            x += 1;
+            continue;
+        }
+        let n = label.chars().count() + pad;
+        keys.push(Tag { label, key, x, y: ky, w: n });
+        x += n;
+    }
+    let ew = 9; // " ↵ Enter "
+    let zw = 4; // " Zz "
     let top = vec![
-        Tag { label: "zen", key: Key::Char('z'), x: pw.saturating_sub(ew + zw + 2), y: 1, w: zw },
-        Tag { label: "enter", key: Key::Enter, x: pw.saturating_sub(ew + 1), y: 1, w: ew },
+        Tag { label: "Zz", key: Key::Char('z'), x: pw.saturating_sub(ew + zw + 1), y: 1, w: zw },
+        Tag { label: "↵ Enter", key: Key::Enter, x: pw.saturating_sub(ew + 1), y: 1, w: ew },
     ];
-    let n = mats.min(8);
-    let y0 = (ph / 2).saturating_sub(n + 1).max(3);
-    let swatches = (0..n).map(|i| (i, pw.saturating_sub(3), y0 + i * 2)).collect();
-    Layout { sticks, keys, top, swatches, more: (pw.saturating_sub(3), y0 + n * 2) }
+    // the squares, every other row, above the right stick
+    let low = if fl.folded { ky as f64 } else { sy - rs / 2.0 - 1.0 };
+    let n = if fl.side { 0 } else { mats.len().min(((low - 8.0) / 2.0).clamp(1.0, 7.0) as usize) };
+    let sx = pw.saturating_sub(4);
+    let y0 = ((low as usize).saturating_sub(n * 2 + 2) / 2).max(4);
+    let swatches: Vec<_> = (0..n).map(|i| (mats[i], sx, y0 + i * 2)).collect();
+    Layout { sticks, keys, bars, top, swatches, more: (sx, y0 + n * 2), pip: (sx, y0 + n * 2 + 1), side: (sx, y0 - 1) }
 }
 
 /// The ink that shows on the background: cream on a dark one, near black on a light one.
 pub fn ink(bg: [u8; 3]) -> [u8; 3] {
     let l = 0.2126 * bg[0] as f64 + 0.7152 * bg[1] as f64 + 0.0722 * bg[2] as f64;
     if l > 140.0 { [28, 28, 26] } else { [242, 234, 211] }
+}
+
+/// Half way between the ink and the background: what should not call for attention.
+pub fn half(c: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
+    std::array::from_fn(|k| ((c[k] as u16 * 3 + bg[k] as u16 * 2) / 5) as u8)
+}
+
+const TEAL: [u8; 3] = [64, 201, 186];
+const SLEEPER: &str = "z z ╱╲(‿‿)╱╲";
+
+/// The keys the demo keeps (it only moves round).
+fn in_demo(label: &str) -> bool {
+    matches!(label, "Esc" | "Tab" | "Spc" | "▾" | "▴")
 }
 
 fn put(img: &mut Image, x: i64, y: i64, c: [u8; 3]) {
@@ -156,10 +210,35 @@ impl App {
     /// The layout for the picture as it is now.
     pub fn hud_layout(&self) -> Layout {
         let (_, _, pw, ph) = self.pic_rect;
-        layout(pw, ph, self.scene.palette.len())
+        let fl = Flags { open: self.hud.open, folded: self.hud.folded, side: self.hud.side, gizmo: self.gg.is_some(), blade: self.blade.is_some() };
+        layout(pw - self.panel_w().min(pw), ph, &self.most_used(7), fl)
     }
 
-    fn hud_shown(&self) -> bool {
+    /// The materials most used in the scene, the current one always among them (then the palette's order).
+    pub fn most_used(&self, n: usize) -> Vec<usize> {
+        let key = (self.edits, self.scene.objects.len(), self.scene.palette.len());
+        let mut memo = self.hud.used.borrow_mut();
+        if memo.0 != key {
+            let mut count: std::collections::HashMap<&str, usize> = Default::default();
+            for o in &self.scene.objects {
+                let m = &o.mesh;
+                for x in m.faces.iter().map(|f| &f.mat).chain(m.edges.iter().map(|e| &e.mat)).chain(m.points.iter().map(|p| &p.mat)).flatten() {
+                    *count.entry(x.as_str()).or_default() += 1;
+                }
+            }
+            let mut order: Vec<usize> = (0..self.scene.palette.len()).collect();
+            order.sort_by_key(|&i| std::cmp::Reverse(count.get(self.scene.palette[i].name.as_str()).copied().unwrap_or(0)));
+            *memo = (key, order);
+        }
+        let mut out: Vec<usize> = memo.1.iter().copied().take(n).collect();
+        if !out.contains(&self.mat) && n > 0 {
+            out.truncate(n - 1);
+            out.insert(0, self.mat);
+        }
+        out
+    }
+
+    pub fn hud_shown(&self) -> bool {
         self.hud.on && !self.help_on && self.picker.is_none() && self.pic_rect.2 >= 24 && self.pic_rect.3 >= 12
     }
 
@@ -178,18 +257,12 @@ impl App {
             let k = Ring { cx: s.cx + x * s.r * 0.62, cy: s.cy - y * s.r * 0.31, r: s.r * 0.38 };
             ring(img, k, sx, sy, c);
         }
-        if self.gpu {
-            // (the terminal's half-cell pixels make the small rings blots: there the round keys are text, "(esc)")
-            for b in &l.keys {
-                ring(img, b.ring, sx, sy, c);
-            }
-        }
-        // driving: a see-through steering wheel above the round keys, only its top showing, turned as the wheels are
+        // driving: a see-through steering wheel above the keys, only its top showing, turned as the wheels are
         if let Some(car) = &self.car {
-            let top = l.keys.iter().map(|b| b.ring.cy - b.ring.r / 2.0).fold(f64::INFINITY, f64::min);
-            let (x0, x1) = l.keys.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.ring.cx), a.1.max(b.ring.cx)));
-            let r = ((x1 - x0) * 0.62).max(6.0);
-            let (cx, cy) = ((x0 + x1) / 2.0 * sx, (top - 1.5 - r * 0.1) * sy);
+            let top = l.keys.first().map(|k| k.y as f64).unwrap_or(ph as f64);
+            let pw = (pw - self.panel_w().min(pw)) as f64;
+            let r = (pw * 0.13).clamp(8.0, 18.0);
+            let (cx, cy) = (pw / 2.0 * sx, (top - 0.5 + r * 0.1) * sy);
             let (rx, ry) = (r * sx, r / 2.0 * sy);
             let turn = car.steer * 100.0 * std::f64::consts::PI / 180.0;
             let pen = ((sx.min(sy / 2.0)) / 5.0).round().max(1.0) as i64;
@@ -228,7 +301,7 @@ impl App {
         let l = self.hud_layout();
         // over the picture: the terminal keeps the picture's colour under a label, a window draws no box (CLEAR)
         let under = |g: &Grid, x: usize, y: usize| if self.gpu { CLEAR } else { g.get(x, y).bg };
-        let label = |g: &mut Grid, x: usize, y: usize, s: &str| {
+        let label = |g: &mut Grid, x: usize, y: usize, s: &str, c: [u8; 3]| {
             for (i, ch) in s.chars().enumerate() {
                 if x + i < g.w && y < g.h {
                     let bg = under(g, x + i, y);
@@ -237,50 +310,105 @@ impl App {
             }
         };
         if self.zen {
-            // zen: only a way back
-            let t = &l.top[0];
-            label(g, x0 + t.x, t.y, "[zen]");
+            // zen: only the sleeping spider in the corner, the way back
+            if !self.in_demo() {
+                let (x, y, _) = self.sleeper();
+                label(g, x0 + x, y, SLEEPER, c);
+            }
             return;
         }
+        let demo = self.in_demo();
+        let soft = half(c, self.backdrop());
         for t in &l.top {
-            label(g, x0 + t.x, t.y, &format!("[{}]", t.label));
+            label(g, x0 + t.x + 1, t.y, t.label, c);
         }
         for (i, s) in l.sticks.iter().enumerate() {
             let s_ = if i == 0 { "W A S D" } else { "R F turn" };
             let y = ((s.cy - s.r / 2.0).floor() - 1.0).max(0.0) as usize;
-            label(g, x0 + (s.cx - s_.len() as f64 / 2.0).round().max(0.0) as usize, y, s_);
+            label(g, x0 + (s.cx - s_.len() as f64 / 2.0).round().max(0.0) as usize, y, s_, soft);
         }
-        for b in &l.keys {
-            let lb = if b.label == "c+D" && self.gg.is_some() { if self.hud.alt { "ALT" } else { "alt" } } else { b.label };
-            let s = if self.gpu { lb.to_string() } else { format!("({lb})") };
-            let n = s.chars().count() as f64;
-            label(g, x0 + (b.ring.cx - n / 2.0).round().max(0.0) as usize, (b.ring.cy - 0.5).round().max(0.0) as usize, &s);
+        for b in l.keys.iter().filter(|b| !demo || in_demo(b.label)) {
+            let s = if b.label == "c+D" && self.gg.is_some() { if self.hud.alt { "ALT" } else { "alt" } } else { b.label };
+            let lit = match b.label {
+                "Q" => self.edit.is_some(),
+                "V" => self.vv.on,
+                "T" => self.target.is_some(),
+                "G" => self.gg.is_some(),
+                "0" => self.pin.is_some(),
+                "c+D" => self.hud.alt,
+                "…" => self.hud.open,
+                "." => true,
+                _ => false,
+            };
+            label(g, x0 + b.x + (b.w - s.chars().count()) / 2, b.y, s, if lit { TEAL } else { c });
+        }
+        for &(x, y) in &l.bars {
+            label(g, x0 + x, y, "│", soft);
         }
         // the modes that are on, from the second row at the left (as vim's -- INSERT --)
         let mut x = x0 + 1;
         for (s, bg) in self.hud_modes() {
+            let fg = if ink(bg)[0] < 100 { [17, 17, 17] } else { [255, 255, 255] };
             for ch in format!(" {s} ").chars() {
                 if x < g.w {
-                    g.set(x, 1, Cell { fg: [17, 17, 17], bg, ch, bold: true });
+                    g.set(x, 1, Cell { fg, bg, ch, bold: true });
                 }
                 x += 1;
             }
             x += 1;
         }
-        // the swatches
+        if demo || self.panel_w() > 0 {
+            return;
+        }
         for &(m, sx, sy) in &l.swatches {
-            let col = self.scene.palette.get(m).map(|p| crate::scene::hex_rgb(&p.color)).unwrap_or([128, 128, 128]);
+            let col = self.scene.palette.get(m).map(|p| p.rgb()).unwrap_or([128, 128, 128]);
             for d in 0..2 {
                 if x0 + sx + d < g.w && sy < g.h {
-                    g.set(x0 + sx + d, sy, Cell { fg: col, bg: col, ch: if m == self.mat { '◆' } else { ' ' }, bold: false });
+                    g.set(x0 + sx + d, sy, Cell { fg: col, bg: col, ch: ' ', bold: false });
                 }
             }
-            if m == self.mat && x0 + sx > 0 {
-                let bg = under(g, x0 + sx - 1, sy);
-                g.set(x0 + sx - 1, sy, Cell { fg: c, bg, ch: '›', bold: true });
+            if m == self.mat {
+                label(g, x0 + sx.saturating_sub(1), sy, "[", c);
+                label(g, x0 + sx + 2, sy, "]", c);
             }
         }
-        label(g, x0 + l.more.0, l.more.1, "…");
+        label(g, x0 + l.side.0, l.side.1, if self.hud.side { "‹" } else { "›" }, soft);
+        if !self.hud.side {
+            label(g, x0 + l.more.0, l.more.1, "…", c);
+            label(g, x0 + l.pip.0, l.pip.1, "◉", if self.hud.pick { TEAL } else { c });
+        }
+    }
+
+    /// The sleeping spider's cells (x, y, w).
+    fn sleeper(&self) -> (usize, usize, usize) {
+        let (_, _, pw, ph) = self.pic_rect;
+        let n = SLEEPER.chars().count();
+        ((pw - self.panel_w().min(pw)).saturating_sub(n + 1), ph.saturating_sub(2), n)
+    }
+
+    /// The last row with the HUD on: the note, else what goes on (left) and the scene (right), quietly.
+    pub fn quiet_line(&self, g: &mut Grid, x0: usize) {
+        let y = g.h - 1;
+        let soft = half(ink(self.backdrop()), self.backdrop());
+        let end = (x0 + self.pic_rect.2).saturating_sub(self.panel_w() + 1);
+        let put = |g: &mut Grid, x: usize, s: &str, fg: [u8; 3]| {
+            for (i, ch) in s.chars().enumerate().take_while(|(i, _)| x + i < end) {
+                let bg = if self.gpu { CLEAR } else { g.get(x + i, y).bg };
+                g.set(x + i, y, Cell { fg, bg, ch, bold: false });
+            }
+        };
+        if let crate::app::Line::Note { text, until } = &self.line {
+            if *until > Instant::now() {
+                return put(g, x0 + 1, text, ink(self.backdrop()));
+            }
+        }
+        let left = self.quiet_text();
+        let right = format!("{} objects · {} faces · {:.0} fps", self.scene.objects.len(), self.scene.face_count(), self.fps);
+        let n = right.chars().count();
+        put(g, x0 + 1, &left, soft);
+        if x0 + 1 + left.chars().count() + 3 + n < end {
+            put(g, end - n, &right, soft);
+        }
     }
 
     /// The modes that are on: their letters and colours.
@@ -294,6 +422,9 @@ impl App {
                 Mode::Faces => "3",
             };
             v.push((m.into(), [116, 192, 252]));
+        }
+        if self.pin.is_some() {
+            v.push(("0".into(), [105, 219, 124]));
         }
         if self.target.is_some() {
             v.push(("T".into(), [59, 201, 219]));
@@ -313,8 +444,15 @@ impl App {
         if self.solo.is_some() {
             v.push(("/".into(), [206, 212, 218]));
         }
-        if self.palette_open {
-            v.push(("P".into(), [233, 196, 106]));
+        if self.hud.pick {
+            v.push(("I".into(), [252, 194, 215]));
+        }
+        if self.hud.paint {
+            v.push(("P".into(), self.scene.palette[self.mat].rgb()));
+        }
+        if let Some(b) = &self.brush {
+            let n = self.store.get(b).map(|i| i.name.as_str()).unwrap_or("copy");
+            v.push((format!("M {n}"), [233, 196, 106]));
         }
         if self.store_open {
             v.push(("7".into(), [177, 151, 252]));
@@ -326,10 +464,26 @@ impl App {
             v.push(("WALK".into(), [140, 233, 154]));
         }
         if self.gg.is_some() {
-            v.push(("GG".into(), [255, 216, 168]));
+            v.push(("G".into(), [255, 216, 168]));
         }
         if self.blade.is_some() {
             v.push(("blade".into(), [255, 169, 77]));
+        }
+        if self.ship.is_some() && self.car.is_none() {
+            v.push(("starship".into(), [165, 216, 255]));
+        }
+        if self.stand.is_some() {
+            v.push(("stand".into(), [195, 250, 232]));
+        }
+        if self.in_demo() {
+            v.push(("demo".into(), [255, 212, 59]));
+        }
+        let m = &self.scene.palette[self.mat];
+        if m.organic {
+            v.push(("organic".into(), [201, 141, 107]));
+        }
+        if m.curve > 0.0 {
+            v.push(("curve".into(), [142, 202, 230]));
         }
         v
     }
@@ -369,11 +523,13 @@ impl App {
             return false;
         }
         let l = self.hud_layout();
-        let at = |t: &Tag| py.floor() as usize == t.y && px >= t.x as f64 && px < (t.x + t.w) as f64;
+        let (cx, cy) = (px.floor().max(0.0) as usize, py.floor().max(0.0) as usize);
+        let at = |t: &Tag| cy == t.y && cx >= t.x && cx < t.x + t.w;
         if self.zen {
-            if at(&l.top[0]) {
+            let (sx, sy, sw) = self.sleeper();
+            if cy == sy && cx >= sx && cx < sx + sw && !self.in_demo() {
                 self.hud.grab = Some(Grab::Press);
-                self.key(Key::Char('z'));
+                self.zen = false;
                 return true;
             }
             return false;
@@ -383,16 +539,16 @@ impl App {
             self.key(t.key);
             return true;
         }
-        for (i, s) in l.sticks.iter().enumerate() {
-            if s.has(px, py) {
-                self.hud.grab = Some(Grab::Stick(i));
-                self.hud_stick(i, (px - s.cx) / s.r, -(py - s.cy) / (s.r / 2.0));
-                return true;
-            }
-        }
-        if let Some(k) = l.keys.iter().find(|k| k.ring.has(px, py)) {
+        if let Some(k) = l.keys.iter().find(|k| at(k)).filter(|k| !self.in_demo() || in_demo(k.label)) {
             self.hud.grab = Some(Grab::Press);
             match k.label {
+                "…" => self.hud.open = !self.hud.open,
+                "▾" | "▴" => {
+                    self.hud.folded = !self.hud.folded;
+                    for i in 0..2 {
+                        self.hud_stick(i, 0.0, 0.0);
+                    }
+                }
                 // G: the gizmo on the model under the cross (again: off)
                 "G" => match self.gg.as_ref().map(|g| g.obj).or(self.aim_obj()) {
                     Some(i) if self.gg.as_ref().is_some_and(|g| g.objs.contains(&i)) => self.gg_off(),
@@ -404,28 +560,38 @@ impl App {
                     self.hud.alt = !self.hud.alt;
                     self.note(if self.hud.alt { "alt: the next drag of an arrow or the dot drags a copy" } else { "alt off" });
                 }
-                "YY" => self.toggle_blade(),
+                "blade" => self.toggle_blade(),
                 _ => self.key(k.key),
             }
             return true;
         }
-        let (cx, cy) = (px.floor() as usize, py.floor() as usize);
-        if let Some(&(m, _, _)) = l.swatches.iter().find(|(_, sx, sy)| cy == *sy && (cx == *sx || cx == sx + 1)) {
-            self.hud.grab = Some(Grab::Press);
-            let now = Instant::now();
-            let twice = matches!(self.hud.last_swatch, Some((i, t)) if i == m && now.duration_since(t).as_millis() < 380);
-            self.hud.last_swatch = if twice { None } else { Some((m, now)) };
-            self.mat = m;
-            self.paint(twice);
-            self.dirty = true;
-            return true;
+        for (i, s) in l.sticks.iter().enumerate() {
+            if s.has(px, py) {
+                self.hud.grab = Some(Grab::Stick(i));
+                self.hud_stick(i, (px - s.cx) / s.r, -(py - s.cy) / (s.r / 2.0));
+                return true;
+            }
         }
-        if cy == l.more.1 && (cx == l.more.0 || cx == l.more.0 + 1) {
-            self.hud.grab = Some(Grab::Press);
-            self.key(Key::Char('p'));
-            return true;
+        if self.in_demo() || self.panel_w() > 0 {
+            return false;
         }
-        false
+        let on = |(x, y): (usize, usize)| cy == y && (cx == x || cx == x + 1);
+        if on(l.side) {
+            self.hud.side = !self.hud.side;
+        } else if self.hud.side {
+            return false;
+        } else if let Some(&(m, _, _)) = l.swatches.iter().find(|(_, x, y)| on((*x, *y))) {
+            self.swatch_tap(m);
+        } else if on(l.more) {
+            self.palette_open = true;
+        } else if on(l.pip) {
+            self.pipette();
+        } else {
+            return false;
+        }
+        self.hud.grab = Some(Grab::Press);
+        self.dirty = true;
+        true
     }
 
     /// A stick held at (x, y) (-1 … 1 across and up): the speed levels, as Spider Paint's hudLevel (the left: sideways and
@@ -477,7 +643,7 @@ impl App {
             }
             self.hud.grab = None;
         }
-        self.note(if self.hud.on { "HUD on: the sticks fly, the round keys press (/hud off)" } else { "HUD off" });
+        self.note(if self.hud.on { "HUD on: the sticks fly, the keys press (/hud off)" } else { "HUD off" });
     }
 }
 
@@ -486,14 +652,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_layout_keeps_the_round_keys_between_the_sticks() {
-        let l = layout(120, 40, 12);
+    fn the_keys_are_one_line_between_the_sticks_or_under_them() {
+        let mats: Vec<usize> = (0..12).collect();
+        let l = layout(120, 40, &mats, Flags::default());
         let (a, b) = (l.sticks[0], l.sticks[1]);
-        for k in &l.keys {
-            assert!(k.ring.cx - k.ring.r > a.cx + a.r && k.ring.cx + k.ring.r < b.cx + 0.1 - b.r + 0.0001 + 0.0, "{k:?}");
-        }
-        assert_eq!(l.keys.len(), 12);
-        assert_eq!(l.swatches.len(), 8);
+        assert!(l.keys.iter().all(|k| k.y == 37 && k.x as f64 > a.cx + a.r && ((k.x + k.w) as f64) < b.cx - b.r));
+        assert_eq!(l.keys.iter().map(|k| k.label).collect::<String>(), "EscTabQVTMG0SpcU…▾");
+        assert_eq!(l.swatches.len(), 7);
+        assert!(l.pip.1 < (b.cy - b.r / 2.0) as usize);
+        // the rarer ones, on a narrow picture: under the sticks, all of it seen
+        let l = layout(60, 30, &mats, Flags { open: true, ..Default::default() });
+        assert!(l.keys.iter().all(|k| k.x + k.w <= 60));
+        assert!(l.sticks.iter().all(|s| s.cy + s.r / 2.0 <= l.keys[0].y as f64));
+        // folded: only the way back
+        let l = layout(120, 40, &mats, Flags { folded: true, ..Default::default() });
+        assert!(l.sticks.is_empty() && l.keys.len() == 1);
     }
 
     #[test]
