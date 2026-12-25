@@ -526,10 +526,7 @@ impl Renderer {
         }
         // the camera: as spi3derr's (the field of view across the shorter side), around the scene's middle
         let cam = &app.cam;
-        let f = forward(cam.yaw, cam.pitch);
-        let r0 = norm(cross(f, [0.0, 1.0, 0.0]));
-        let r = if len(r0) < 0.5 { [cam.yaw.cos(), 0.0, cam.yaw.sin()] } else { r0 };
-        let u = cross(r, f);
+        let (r, u, f) = cam.basis();
         let eye = sub(cam.eye, self.origin);
         let view: [f32; 16] = [
             r[0] as f32, u[0] as f32, -f[0] as f32, 0.0,

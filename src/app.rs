@@ -69,6 +69,8 @@ pub struct Cam {
     pub yaw: f64,
     pub pitch: f64,
     pub fov: f64,
+    /// the camera banked to the right (a spot's; radians)
+    pub roll: f64,
 }
 
 impl Cam {
@@ -79,7 +81,12 @@ impl Cam {
         let f = self.f();
         let r = norm(cross(f, [0.0, 1.0, 0.0]));
         let r = if len(r) < 0.5 { [self.yaw.cos(), 0.0, self.yaw.sin()] } else { r };
-        (r, cross(r, f), f)
+        let u = cross(r, f);
+        if self.roll == 0.0 {
+            return (r, u, f);
+        }
+        let (s, c) = self.roll.sin_cos();
+        (sub(mul(r, c), mul(u, s)), add(mul(u, c), mul(r, s)), f)
     }
     pub fn look_at(&mut self, p: V3) {
         let d = sub(p, self.eye);
@@ -95,6 +102,8 @@ impl Cam {
 pub enum Tgt {
     Obj(usize),
     Sky(usize),
+    /// the orbit mode's middle (App::pin)
+    Pin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +186,7 @@ pub struct EditState {
 struct Snap {
     objects: Vec<Object>,
     palette: Vec<Material>,
+    spots: Vec<crate::demo::Spot>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -368,6 +378,12 @@ pub struct App {
     pub vv: crate::vv_mode::Vv,
     /// /stand, . .: walking on the surface
     pub walk: Option<crate::walk::Walk>,
+    /// the scene's spots, the demo and its tour
+    pub spots: crate::demo::Spots,
+    /// /stand: the eye stays, the view turns and zooms
+    pub stand: Option<crate::demo::Stand>,
+    /// 0, the orbit mode: the middle it goes round (the target is then Tgt::Pin) and its size
+    pub pin: Option<(V3, f64)>,
     /// the first . of `. .` turned something (the second takes that back)
     dot_turned: bool,
     /// G G: the gizmo on a model
@@ -411,7 +427,7 @@ impl App {
         let hist = hist_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| t.lines().filter(|l| !l.trim().is_empty()).map(String::from).collect::<Vec<_>>()).unwrap_or_default();
         let mut a = App {
             scene,
-            cam: Cam { eye: [0.0, 0.0, 5.0], yaw: 0.0, pitch: 0.0, fov: 60.0 * DEG },
+            cam: Cam { eye: [0.0, 0.0, 5.0], yaw: 0.0, pitch: 0.0, fov: 60.0 * DEG, roll: 0.0 },
             vel: [0.0; 3],
             unit: 0.1,
             target: None,
@@ -482,6 +498,9 @@ impl App {
             gg_free: false,
             g_at: None,
             walk: None,
+            spots: Default::default(),
+            stand: None,
+            pin: None,
             dot_turned: false,
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
@@ -505,7 +524,7 @@ impl App {
         self.vel = [0.0; 3];
         self.target = None;
         if let Some(sky) = &self.scene.sky {
-            self.cam = Cam { eye: sky.eye, yaw: sky.yaw, pitch: sky.pitch, fov: 60.0 * DEG };
+            self.cam = Cam { eye: sky.eye, yaw: sky.yaw, pitch: sky.pitch, fov: 60.0 * DEG, roll: 0.0 };
             let mut d: Vec<f64> = sky.points.iter().filter(|p| !p.name.is_empty()).map(|p| len(sub(p.at, sky.eye))).collect();
             d.sort_by(|a, b| a.partial_cmp(b).unwrap());
             self.unit = d.get(d.len() / 2).copied().unwrap_or(1.0).max(1e-6) * 0.02;
@@ -537,7 +556,7 @@ impl App {
         } else {
             (r / (30.0 * DEG).tan() * 0.85, 60.0 * DEG)
         };
-        self.cam = Cam { eye: add(center, mul(dir, dist)), yaw: 0.0, pitch: 0.0, fov };
+        self.cam = Cam { eye: add(center, mul(dir, dist)), yaw: 0.0, pitch: 0.0, fov, roll: 0.0 };
         self.cam.look_at(center);
     }
 
@@ -576,12 +595,14 @@ impl App {
         match t {
             Tgt::Obj(i) => self.unit_bounds(i).map(|b| b.center),
             Tgt::Sky(i) => self.scene.sky.as_ref().and_then(|s| s.points.get(i)).map(|p| p.at),
+            Tgt::Pin => self.pin.map(|p| p.0),
         }
     }
     /// The target as a body (its middle and size) for the starship.
     pub fn tgt_body(&self, t: Tgt) -> Option<ship::Body> {
         match t {
             Tgt::Obj(i) => self.unit_bounds(i).map(|b| ship::Body { at: b.center, size: b.radius, far: false, galaxy: false }),
+            Tgt::Pin => self.pin.map(|(at, size)| ship::Body { at, size, far: false, galaxy: false }),
             Tgt::Sky(i) => {
                 let s = self.scene.sky.as_ref()?;
                 match i.checked_sub(s.first_obj).and_then(|k| s.bodies.get(k)) {
@@ -594,13 +615,14 @@ impl App {
 
     /// Is the camera moving by itself (flying, driving, a story playing)? The window draws again while it is.
     pub fn in_motion(&self) -> bool {
-        self.vel.iter().any(|v| *v != 0.0) || self.car.as_ref().is_some_and(|c| c.moving()) || self.ship.as_ref().is_some_and(|s| s.moving()) || self.playing()
+        self.vel.iter().any(|v| *v != 0.0) || self.car.as_ref().is_some_and(|c| c.moving()) || self.ship.as_ref().is_some_and(|s| s.moving()) || self.playing() || self.demo_moving()
     }
 
     pub fn tgt_name(&self, t: Tgt) -> String {
         match t {
             Tgt::Obj(i) => self.unit_name(i),
             Tgt::Sky(i) => self.scene.sky.as_ref().and_then(|s| s.points.get(i)).map(|p| if p.kind.is_empty() { p.name.clone() } else { format!("{} · {}", p.name, p.kind) }).unwrap_or_default(),
+            Tgt::Pin => "orbit".into(),
         }
     }
 
@@ -654,7 +676,11 @@ impl App {
     /// Time passes: the camera flies with its speed (round the target when there is one).
     pub fn tick(&mut self, dt: f64) -> bool {
         let hud = self.hud_tick(dt);
-        self.tick_world(dt) || hud
+        let demo = self.demo_tick(dt);
+        // (between two spots the camera is on its way: nothing else moves it)
+        let world = !self.gliding() && self.tick_world(dt);
+        self.demo_hold();
+        world || hud || demo
     }
 
     fn tick_world(&mut self, dt: f64) -> bool {
@@ -850,7 +876,7 @@ impl App {
     // ---- undo
 
     fn snap(&self) -> Snap {
-        Snap { objects: self.scene.objects.clone(), palette: self.scene.palette.clone() }
+        Snap { objects: self.scene.objects.clone(), palette: self.scene.palette.clone(), spots: self.spots.list.clone() }
     }
     pub fn push_undo(&mut self) {
         self.edits += 1;
@@ -873,6 +899,9 @@ impl App {
         self.vv.mark = None;
         self.scene.objects = s.objects;
         self.scene.palette = s.palette;
+        if self.spots.list != s.spots {
+            self.spots_set(s.spots);
+        }
         self.mat = self.mat.min(self.scene.palette.len().saturating_sub(1));
         self.after_change();
     }
@@ -2410,6 +2439,9 @@ impl App {
 
     /// A plain word: the object (or sky object) whose name holds it becomes the target.
     pub fn find(&mut self, q: &str) {
+        if self.in_demo() {
+            return self.note("the demo only moves round (/demo off: back)");
+        }
         let q = fold(q);
         let mut found: Vec<(Tgt, String)> = self.scene.objects.iter().enumerate().map(|(i, o)| (Tgt::Obj(i), fold(&o.name))).collect();
         if let Some(sky) = &self.scene.sky {
@@ -2565,6 +2597,7 @@ impl App {
     fn take_scene(&mut self, s: Scene, merge: bool) {
         if merge {
             self.push_undo();
+            self.spots_merge(&s.extra);
             for m in s.palette {
                 if self.scene.material(&m.name).is_none() {
                     self.scene.palette.push(m);
@@ -2757,7 +2790,11 @@ impl App {
         let cmd = parts.next().unwrap_or("").trim_start_matches('/');
         let rest: Vec<String> = parts.map(String::from).collect();
         let arg = rest.join(" ");
+        if !self.demo_command(cmd) {
+            return self.note("the demo only moves round (/demo off: back)");
+        }
         match cmd {
+            c if self.demo_commands(c, &arg) => {}
             "" => self.note("/l scene · /w [file] · /new · /store … · /rot deg [x|y|z] · /md file · /help [word] · /legal · /q — /help commands"),
             "play" => {
                 let Some(p) = self.player.as_mut() else {
@@ -2833,18 +2870,7 @@ impl App {
                     return self.load_named(a.to_string(), cmd == "merge");
                 }
                 match load_scene(&arg) {
-                    Ok(s) if cmd == "merge" => {
-                        self.push_undo();
-                        for m in s.palette {
-                            if self.scene.material(&m.name).is_none() {
-                                self.scene.palette.push(m);
-                            }
-                        }
-                        let n = s.objects.len();
-                        self.scene.objects.extend(s.objects);
-                        self.dirty = true;
-                        self.note(format!("{} objects added", n));
-                    }
+                    Ok(s) if cmd == "merge" => self.take_scene(s, true),
                     Ok(s) => self.set_scene(s),
                     Err(e) => self.note(e),
                 }
@@ -3052,7 +3078,7 @@ impl App {
                 }
                 _ => self.note(format!("/vehicle starship · car · none (now: {})", if self.car.is_some() { "car" } else if self.ship.is_some() { "starship" } else { "none" })),
             },
-            "stand" => self.stand_look(),
+            "stand" => self.stand_command(&arg),
             "walk" => self.stand(),
             "text" => {
                 let words = t.trim_start().split_once(char::is_whitespace).map(|x| x.1.to_string()).unwrap_or_default();
@@ -3210,6 +3236,7 @@ impl App {
             self.story_frame(true);
             self.note(info);
         }
+        self.spots_loaded();
     }
 
     // ---- the story player
@@ -3233,7 +3260,7 @@ impl App {
                 return;
             }
             let pose = st.camera_at(t);
-            let c = Cam { eye: pose.eye, yaw: pose.yaw * DEG, pitch: -pose.pitch * DEG, fov: pose.fov.map(|f| f * DEG).unwrap_or(self.cam.fov) };
+            let c = Cam { eye: pose.eye, yaw: pose.yaw * DEG, pitch: -pose.pitch * DEG, fov: pose.fov.map(|f| f * DEG).unwrap_or(self.cam.fov), roll: 0.0 };
             self.cam = c;
             self.player.as_mut().unwrap().last_cam = Some(c);
         }
@@ -3259,7 +3286,7 @@ impl App {
         self.player.as_ref().is_some_and(|p| p.playing)
     }
 
-    fn story_seek(&mut self, t: f64) {
+    pub(crate) fn story_seek(&mut self, t: f64) {
         let Some(p) = self.player.as_mut() else { return };
         p.t = t.clamp(0.0, p.story.duration);
         self.story_frame(true);
@@ -3353,6 +3380,9 @@ impl App {
             }
             return;
         }
+        if self.in_demo() && !self.help_on && !self.demo_key(k) {
+            return;
+        }
         if self.car.is_some() && self.car_key(k) {
             return;
         }
@@ -3396,6 +3426,9 @@ impl App {
             Key::Right | Key::ShiftRight => Key::Char('D'),
             _ => k,
         };
+        if self.stand_key(k) {
+            return;
+        }
         if self.edit.is_some() {
             if self.edit_key(k) {
                 self.last_key = Some((k, Instant::now()));
@@ -3544,6 +3577,13 @@ impl App {
                 };
             }
             Key::Char('z') => self.zen = !self.zen,
+            Key::Char('0') => self.orbit_key(),
+            // ; ; (twice quickly): the stand here, or away from it
+            Key::Char(';') if self.last_key.is_some_and(|(lk, t)| lk == Key::Char(';') && t.elapsed().as_millis() < 450) => {
+                self.stand_command("");
+                self.last_key = None;
+                return;
+            }
             Key::Char('l') => {
                 self.scene.light = !self.scene.light;
                 self.note(if self.scene.light { "light on" } else { "light off: only what glows shows" });
@@ -3614,6 +3654,9 @@ impl App {
         }
         let was = self.mouse;
         self.mouse = Some((x, y));
+        if self.in_demo() && self.demo_mouse(b, x, y, release) {
+            return;
+        }
         if self.vv_mouse(b, release) {
             self.dirty = true;
             return;
@@ -3630,7 +3673,9 @@ impl App {
                 self.tool_key(if matches!(self.tool.as_ref().map(|t| t.kind), Some(Kind::Size | Kind::Bevel)) { if button == 0 { Key::Up } else { Key::Down } } else { k });
                 return;
             }
-            self.dolly(if button == 0 { 0.12 } else { -0.12 });
+            if !self.stand_zoom(button == 0) {
+                self.dolly(if button == 0 { 0.12 } else { -0.12 });
+            }
             return;
         }
         let px = self.aim_px();
@@ -4464,9 +4509,9 @@ mod tests {
         a.cam.pitch = -0.6;
         a.draw(100, 32);
         a.command("/stand");
-        assert!(a.walk.is_none(), "/stand only looks round from there");
-        assert!((a.cam.eye[1] - 1.62).abs() < 1e-6, "{:?}", a.cam.eye);
-        a.cam.eye = [0.0, 10.0, 0.0];
+        assert!(a.walk.is_none() && a.stand.is_some(), "/stand only looks round");
+        assert_eq!(a.cam.eye, [0.0, 10.0, 0.0], "from where it is");
+        a.command("/stand off");
         a.command("/walk");
         assert!(a.walk.is_some());
         assert!((a.cam.eye[1] - 1.62).abs() < 1e-6, "{:?}", a.cam.eye);

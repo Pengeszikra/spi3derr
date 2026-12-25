@@ -1,4 +1,4 @@
-// Stand and walk, from Spider Paint / Spider-Diorama: `/stand` (or `. .`, two quick dots) brings the eye down onto the
+// Stand and walk, from Spider Paint / Spider-Diorama: `/walk` (or `. .`, two quick dots) brings the eye down onto the
 // surface below it, at a person's eye height, looking ahead level (on a small planet: down by the horizon's dip); the
 // flight stops and the target lets go. Then it walks: W S forward and back, A D sideways, a level a press as the flight
 // (one: a steady 1.4 m/s, two: a run of 4.2 m/s), the feet on the ground, up and over steps up to 0.6 m, falling off
@@ -72,14 +72,6 @@ impl App {
             self.walk = Some(Walk { p, up, fall: 0.0, fwd: 0, side: 0 });
             let on = if planet { "planet" } else { "ground" };
             self.note(format!("walk: on the {on}, eyes {STAND_EYE} m up · W S A D walk (twice: run), Space stops · Esc ends it"));
-        }
-    }
-
-    /// `/stand`: down onto the surface below the eye to look round from there; the keys go on flying.
-    pub fn stand_look(&mut self) {
-        if self.stand_down().is_some() {
-            self.walk = None;
-            self.note(format!("stand: eyes {STAND_EYE} m up · /walk (. .) walks on from here"));
         }
     }
 

@@ -255,9 +255,10 @@ impl App {
         if self.player.is_some() {
             self.captions(&mut g, sw, pw, ph);
         }
-        if !self.zen {
+        if !self.zen && !self.in_demo() {
             self.status_line(&mut g, sw, 0);
         }
+        self.spot_bar(&mut g, sw);
         self.hud_text(&mut g, sw);
         self.gg_text(&mut g, sw);
         if self.picker.is_some() {
@@ -384,7 +385,8 @@ impl App {
         let ss = if self.fast || self.gpu { 1 } else { SS };
         // (in the car the eye is 1.3 m above the road: the near plane must not cut the bonnet's view of the kerb)
         let near = if self.car.is_some() { 0.05 } else { (self.unit * 0.005).max(1e-5) };
-        let cam = Camera::new(self.cam.eye, self.cam.yaw, self.cam.pitch, self.lens(w as f64, h as f64), w * ss, h * ss, near);
+        let mut cam = Camera::new(self.cam.eye, self.cam.yaw, self.cam.pitch, self.lens(w as f64, h as f64), w * ss, h * ss, near);
+        (cam.r, cam.u, _) = self.cam.basis();
         let fcam = cam.scaled(1.0 / ss as f64);
         // when only the pointer moved (the same view, the same scene, the same sharpness) the picture is the last one: a
         // window's picture for the pointer, and the terminal's whole picture (the cursor and the overlays go on a copy)
@@ -479,7 +481,7 @@ impl App {
             return None;
         }
         let mut s = std::collections::hash_map::DefaultHasher::new();
-        for v in [self.cam.eye[0], self.cam.eye[1], self.cam.eye[2], self.cam.yaw, self.cam.pitch, self.cam.fov, self.scene.fog] {
+        for v in [self.cam.eye[0], self.cam.eye[1], self.cam.eye[2], self.cam.yaw, self.cam.pitch, self.cam.fov, self.cam.roll, self.scene.fog] {
             v.to_bits().hash(&mut s);
         }
         (w, h, &self.scene.name, self.scene.objects.len(), self.scene.face_count(), self.edits).hash(&mut s);
@@ -531,7 +533,7 @@ impl App {
                     ticks(img, a - 3.0 * kf, b - 3.0 * kf, c + 3.0 * kf, d + 3.0 * kf, BLUE, kf);
                 }
             }
-            Some(t @ Tgt::Sky(_)) => {
+            Some(t @ (Tgt::Sky(_) | Tgt::Pin)) => {
                 if let Some(p) = self.tgt_pos(t) {
                     let (x, y, z) = cam.project(p);
                     if z > 0.0 {

@@ -8,6 +8,7 @@ pub mod blade;
 pub mod car;
 #[cfg(feature = "desk")]
 pub mod desk;
+pub mod demo;
 pub mod edit;
 #[allow(dead_code)]
 pub mod galaxy;

@@ -87,7 +87,7 @@ fn run(a: &mut App, w: usize, h: usize, shot: Option<&str>, frames: usize, start
     let mut prev_size = (0, 0);
     let mut title = String::new();
     let mut frames_at: Vec<Instant> = vec![];
-    let mut last_cam = (a.cam.eye, a.cam.yaw, a.cam.pitch, a.cam.fov);
+    let mut last_cam = (a.cam.eye, a.cam.yaw, a.cam.pitch, a.cam.fov, a.cam.roll);
     let mut cam_moved = Instant::now() - Duration::from_secs(1);
     loop {
         let scale = win.scale();
@@ -150,7 +150,7 @@ fn run(a: &mut App, w: usize, h: usize, shot: Option<&str>, frames: usize, start
         }
         a.step(&mut last);
         // the view moving (flight, a drag, the wheel, the arrows): the picture for the pointer waits until it has stood a moment
-        let cam_now = (a.cam.eye, a.cam.yaw, a.cam.pitch, a.cam.fov);
+        let cam_now = (a.cam.eye, a.cam.yaw, a.cam.pitch, a.cam.fov, a.cam.roll);
         if cam_now != last_cam {
             last_cam = cam_now;
             cam_moved = Instant::now();

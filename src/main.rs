@@ -115,7 +115,7 @@ fn run(mut a: app::App) {
         hook(p);
     }));
     loop {
-        let moving = a.in_motion() || a.store_open || a.busy() || matches!(a.line, app::Line::Note { .. });
+        let moving = a.in_motion() || a.store_open || a.busy() || a.spots.tour || matches!(a.line, app::Line::Note { .. });
         // ~60 frames a second while something moves: the time the last frame took is taken off the wait
         let wait = if moving { Duration::from_millis(16).saturating_sub(last_draw.elapsed()).max(Duration::from_millis(1)) } else { Duration::from_millis(120) };
         match rx.recv_timeout(wait) {
