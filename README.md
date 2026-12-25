@@ -2,8 +2,8 @@
 
 **spi3der in Rust.** The newest member of the [spi3der](https://github.com/Pengeszikra/spi3der) /
 [Spider Paint](https://github.com/Pengeszikra/spider-paint) family: a 3D workshop for [3Draft](https://github.com/Pengeszikra/3Draft)
-scenes, in the terminal, with **no dependencies** (only Rust's standard library). It is the terminal counterpart of Spider Paint's
-Deno version, and won the **Black Hole Benchmark** as `spid3err--opus`.
+scenes, **in the terminal and as a desktop application** (`spi3derr --desk`), with **no dependencies** (only Rust's standard
+library). It is the Rust counterpart of Spider Paint's Deno version, and won the **Black Hole Benchmark** as `spid3err--opus`.
 
 ```sh
 cargo install spi3derr
@@ -14,6 +14,10 @@ spi3derr --pack models/ --to packed/   # v1 / v2 .3draft files rewritten in the 
 ```
 
 **?** is the help, **Enter** finds an object or runs a `/command`, **Ctrl+C** quits.
+
+![spi3derr --desk: LARK-4 in the desktop window, with the HUD](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/desk-lark.png)
+
+The same program in the terminal:
 
 ![The globe: the cursor lies on the sea](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/globe.png)
 
@@ -98,10 +102,11 @@ cargo test --release                                          # 123 tests
 cargo test --release frame_bench -- --ignored --nocapture     # the frame time
 ```
 
-## In a desktop window
+## As a desktop application
 
-`spi3derr --desk` opens the same workshop in its own window instead of the terminal, the picture drawn on the GPU (OpenGL):
-the same keys, commands, help, store, stories and MCP, with the HUD on at the start.
+spi3derr is a desktop application too: `spi3derr --desk` opens the same workshop in its own window instead of the terminal,
+the picture drawn on the GPU (OpenGL), sharp at the screen's full resolution: the same keys, commands, help,
+store, stories and MCP, with the HUD on at the start.
 
 ```sh
 spi3derr --desk                               # the globe
@@ -109,6 +114,14 @@ spi3derr --desk bridge --size 1600x1000       # a scene of the model library
 spi3derr --desk my.3draft --do "/fog 2k; /bg dusk"
 spi3derr --desk bridge --shot frame.png       # draw, save a PNG, quit
 ```
+
+![The service bay: a forklift, its crew and the droid](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/desk-service-bay.png)
+
+![Wyoming, on the night background](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/desk-wyoming.png)
+
+![A real place: the terrain, roads and buildings of Pomáz and Csobánka](https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/desk-pomaz.png)
+
+It takes over from [spi3desker](https://github.com/Pengeszikra/spi3desker), which was a program of its own and is now obsolete.
 
 macOS (Cocoa) and Linux (Xlib + GLX), still without dependencies: the system's own libraries are opened only when the window
 is asked for. `SPI3DERR_FONT=20` sets the text's cell height in points. `cargo install spi3derr --no-default-features` builds
