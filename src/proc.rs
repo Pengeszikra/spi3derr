@@ -528,14 +528,14 @@ fn stair(at: V3, w: f64, n: usize) -> Mesh {
     faces.push((k..2 * k).collect());
     made([row(-w / 2.0), row(w / 2.0)].concat(), faces)
 }
-fn made(positions: Vec<V3>, faces: Vec<Vec<u32>>) -> Mesh {
+pub fn made(positions: Vec<V3>, faces: Vec<Vec<u32>>) -> Mesh {
     let mut m = Mesh::cube([1.0; 3], [0.0; 3], "", "#c8c8c8");
     let f = m.faces[0].clone();
     m.positions = positions;
     m.faces = faces.into_iter().map(|v| crate::mesh::Face { v, ..f.clone() }).collect();
     m
 }
-fn ball(c: V3, r: V3, n: usize) -> Mesh {
+pub fn ball(c: V3, r: V3, n: usize) -> Mesh {
     let mut pts = vec![];
     for j in 0..=n {
         for i in 0..2 * n {
@@ -558,6 +558,25 @@ fn drum(c: V3, r: f64, h: f64, n: usize) -> Mesh {
     let mut faces: Vec<Vec<u32>> = (0..n).map(|i| vec![2 * i, 2 * i + 1, 2 * ((i + 1) % n) + 1, 2 * ((i + 1) % n)]).collect();
     faces.push((0..n).rev().map(|i| 2 * i + 1).collect());
     faces.push((0..n).map(|i| 2 * i).collect());
+    made(pts, faces)
+}
+
+/// A cone, a drum or what lies between: the radius below and on top.
+pub fn cone(c: V3, r0: f64, r1: f64, h: f64, n: usize) -> Mesh {
+    if r1 > 0.0 {
+        return drum(c, r0, h, n);
+    }
+    let turn = std::f64::consts::PI / n as f64;
+    let mut pts: Vec<V3> = (0..n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / n as f64 + turn;
+            [c[0] + r0 * a.cos(), c[1], c[2] + r0 * a.sin()]
+        })
+        .collect();
+    pts.push([c[0], c[1] + h, c[2]]);
+    let n = n as u32;
+    let mut faces: Vec<Vec<u32>> = (0..n).map(|i| vec![i, n, (i + 1) % n]).collect();
+    faces.push((0..n).collect());
     made(pts, faces)
 }
 

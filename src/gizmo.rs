@@ -132,7 +132,7 @@ pub fn ray_scene(objs: &[crate::scene::Object], o: V3, d: V3, skip: &[usize], ma
 }
 
 /// `v` turned round `axis` (through the origin) by `ang`.
-fn turn(v: V3, axis: V3, ang: f64) -> V3 {
+pub(crate) fn turn(v: V3, axis: V3, ang: f64) -> V3 {
     rotate_about(v, [0.0; 3], axis, ang)
 }
 
@@ -762,7 +762,7 @@ impl App {
     }
 
     /// A copy of the gizmo's model (the whole group), same place; the gizmo goes onto it.
-    fn gg_copy(&mut self) -> Option<usize> {
+    pub(crate) fn gg_copy(&mut self) -> Option<usize> {
         let objs = self.gg.as_ref()?.objs.clone();
         let fresh = self.copy_objs(&objs);
         let first = *fresh.first()?;
@@ -774,12 +774,12 @@ impl App {
     }
 
     /// The gizmo's model as it stands now.
-    fn gg_meshes(&self) -> Vec<Mesh> {
+    pub(crate) fn gg_meshes(&self) -> Vec<Mesh> {
         self.gg.as_ref().map(|g| g.objs.iter().map(|&i| self.scene.objects[i].mesh.clone()).collect()).unwrap_or_default()
     }
 
     /// Every point of the model (as it was in `origs`) taken through `f`.
-    fn gg_set(&mut self, origs: &[Mesh], f: impl Fn(V3) -> V3) {
+    pub(crate) fn gg_set(&mut self, origs: &[Mesh], f: impl Fn(V3) -> V3) {
         let Some(objs) = self.gg.as_ref().map(|g| g.objs.clone()) else { return };
         for (k, &i) in objs.iter().enumerate() {
             let (Some(o), Some(m0)) = (self.scene.objects.get_mut(i), origs.get(k)) else { continue };
@@ -902,6 +902,13 @@ impl App {
             let d = self.gg.as_mut().and_then(|g| g.drag.take());
             if let Some(d) = d {
                 if !d.moved {
+                    // a double click on an arrow or a ring: the exact distance is typed (/by)
+                    let twice = self.gg_click.take().is_some_and(|(h, t)| h == d.handle && t.elapsed().as_millis() < 450);
+                    if twice && self.by_handle(d.handle) {
+                        self.drop_undo();
+                        return true;
+                    }
+                    self.gg_click = Some((d.handle, std::time::Instant::now()));
                     // a click: one step
                     match d.handle {
                         Handle::Grow => self.gg_size(&d, 1.1),

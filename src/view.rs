@@ -262,6 +262,7 @@ impl App {
         self.spot_bar(&mut g, sw);
         self.hud_text(&mut g, sw);
         self.gg_text(&mut g, sw);
+        self.ruler_text(&mut g, sw);
         if self.picker.is_some() {
             self.picker_panel(&mut g, cols, rows - 1);
         }
@@ -643,6 +644,7 @@ impl App {
         self.blade_marks(&mut fr.img, &cam, blade);
         let iw = fr.img.w;
         self.gg_marks(&mut fr.img, &cam, iw);
+        self.ruler_marks(&mut fr.img, &cam, kf * if self.gpu { self.pick_scale.max(1) as f64 } else { 1.0 });
         self.over_put(fr, k);
         // a tool: the ring of a turn, the axis of a move or a sizing
         if let Some(t) = self.tool.clone() {

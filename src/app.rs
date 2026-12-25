@@ -311,6 +311,11 @@ pub struct App {
     pub store_top: usize,
     pub store_del: Option<(String, Instant)>,
     pub brush: Option<String>,
+    /// the ruler (K), the freeze (;), what /by does and the gizmo's handle clicked last (extras.rs)
+    pub ruler: Option<crate::extras::Ruler>,
+    pub frozen: bool,
+    pub by: Option<crate::extras::By>,
+    pub gg_click: Option<(crate::gizmo::Handle, Instant)>,
     /// the model /import put down last: the brush "import:last" (M puts down another), its objects with the foot at the origin
     pub imported: Option<(Vec<Object>, Vec<Material>, String)>,
     pub preview: Option<(String, Scene)>,
@@ -384,7 +389,6 @@ pub struct App {
     /// 0, the orbit mode: the middle it goes round (the target is then Tgt::Pin) and its size
     pub pin: Option<(V3, f64)>,
     /// the first . of `. .` turned something (the second takes that back)
-    dot_turned: bool,
     /// G G: the gizmo on a model
     pub gg: Option<crate::gizmo::Gg>,
     /// which gizmo G G puts on: the free one (\ or ű switches), or the one standing on the surface
@@ -448,6 +452,10 @@ impl App {
             store_top: 0,
             store_del: None,
             brush: None,
+            ruler: None,
+            frozen: false,
+            by: None,
+            gg_click: None,
             imported: None,
             preview: None,
             palette_open: false,
@@ -500,7 +508,6 @@ impl App {
             spots: Default::default(),
             stand: None,
             pin: None,
-            dot_turned: false,
         };
         a.mat = a.scene.palette.iter().position(|m| m.name == "wood").unwrap_or(0);
         if let Some(e) = a.scene.edges {
@@ -686,6 +693,9 @@ impl App {
     }
     /// Time passes: the camera flies with its speed (round the target when there is one).
     pub fn tick(&mut self, dt: f64) -> bool {
+        if self.frozen {
+            return false;
+        }
         let hud = self.hud_tick(dt);
         let demo = self.demo_tick(dt);
         // (between two spots the camera is on its way: nothing else moves it)
@@ -2761,6 +2771,7 @@ impl App {
         }
         match cmd {
             c if self.demo_commands(c, &arg) => {}
+            c if self.extra_command(c, &arg) => {}
             "" => self.note("/l scene · /w [file] · /new · /store … · /rot deg [x|y|z] · /md file · /help [word] · /legal · /q — /help commands"),
             "play" => {
                 let Some(p) = self.player.as_mut() else {
@@ -3345,6 +3356,9 @@ impl App {
             if self.hud.paint || self.hud.pick {
                 return self.paint_mode(false);
             }
+            if self.ruler.is_some() && self.tool.is_none() {
+                return self.ruler_command("off");
+            }
             if self.zen && self.tool.is_none() {
                 self.zen = false;
                 return;
@@ -3405,7 +3419,7 @@ impl App {
                 return;
             }
             // what changes other objects waits until the edit mode is left
-            if matches!(k, Key::Char('m' | 'k' | 'b' | 'g' | 'r' | 's' | '.' | '<' | '>' | '7' | 'X')) {
+            if matches!(k, Key::Char('m' | 'K' | 'b' | 'g' | 'r' | 's' | '.' | '<' | '>' | '7' | 'X')) {
                 self.note("Q leaves the edit mode first");
                 return;
             }
@@ -3432,6 +3446,7 @@ impl App {
         }
         let objects_selected = !self.sel.is_empty();
         match k {
+            _ if self.extra_key(k) => {}
             Key::Enter => self.line = Line::Prompt { text: String::new(), hist: None },
             Key::Char('?') => {
                 self.help_on = true;
@@ -3453,27 +3468,14 @@ impl App {
                     sh.stop();
                 }
             }
-            // . . (two quick dots): stand on the surface below (the first dot's turn is taken back)
+            // . . (two quick dots): stand on the surface below and walk
             Key::Char('.') if !self.vv.on && self.last_key.is_some_and(|(lk, t)| lk == Key::Char('.') && t.elapsed().as_millis() < 400) => {
-                if std::mem::take(&mut self.dot_turned) {
-                    if let Some(s) = self.undo.pop() {
-                        self.restore(s);
-                    }
-                }
                 self.stand();
                 self.last_key = None;
                 return;
             }
-            Key::Char(',') | Key::Char('.') | Key::Char('<') | Key::Char('>') => {
-                self.dot_turned = k == Key::Char('.') && !self.subjects().is_empty();
-                let d = match k {
-                    Key::Char(',') => 15.0,
-                    Key::Char('.') => -15.0,
-                    Key::Char('<') => 90.0,
-                    _ => -90.0,
-                };
-                self.turn_now(d, 'y', Pivot::Own);
-            }
+            Key::Char('<') => self.turn_now(15.0, 'y', Pivot::Own),
+            Key::Char('>') => self.turn_now(-15.0, 'y', Pivot::Own),
             Key::Char('t') => {
                 let t = self.aim_tgt();
                 if t.is_none() {
@@ -3512,12 +3514,18 @@ impl App {
                         self.sel.extend(unit.iter().filter(|u| !self.sel.contains(u)).copied().collect::<Vec<_>>());
                     }
                     let n = self.selected_units();
-                    self.note(format!("{n} selected · G move · R turn · S size · K keep in the store · ^G group · Esc clears"));
+                    self.note(format!("{n} selected · G move · R turn · S size · ⇧K keep in the store · ^G group · Esc clears"));
                 }
                 None => self.sel.clear(),
             },
-            Key::Char('m') => self.put_brush(),
-            Key::Char('k') => self.keep(None, vec![]),
+            Key::Char('m') => {
+                self.put_brush();
+                // (with the HUD the gizmo goes onto it)
+                if self.hud.on && self.sel.last().is_some_and(|&i| i + 1 == self.scene.objects.len()) {
+                    self.gg_on(self.scene.objects.len() - 1);
+                }
+            }
+            Key::Char('K') => self.keep(None, vec![]),
             Key::Char('7') => {
                 if self.store_open && !self.store_focus {
                     self.store_focus = true;
@@ -3550,10 +3558,12 @@ impl App {
             Key::Char('0') => self.orbit_key(),
             // ; ; (twice quickly): the stand here, or away from it
             Key::Char(';') if self.last_key.is_some_and(|(lk, t)| lk == Key::Char(';') && t.elapsed().as_millis() < 450) => {
+                self.frozen = false;
                 self.stand_command("");
                 self.last_key = None;
                 return;
             }
+            Key::Char(';' | 'é') => self.freeze(!self.frozen),
             Key::Char('l') => {
                 self.scene.light = !self.scene.light;
                 self.note(if self.scene.light { "light on" } else { "light off: only what glows shows" });
@@ -3629,6 +3639,9 @@ impl App {
         }
         if self.vv_mouse(b, release) {
             self.dirty = true;
+            return;
+        }
+        if self.tool.is_none() && self.ruler_mouse(b, release) {
             return;
         }
         if self.tool.is_none() && self.edit.is_none() && self.gg_mouse(b, release) {
@@ -3772,9 +3785,9 @@ impl App {
                         self.sel = self.unit_of(i);
                         let n = self.unit_name(i);
                         if self.sel.len() > 1 {
-                            self.note(format!("group {n} · G move · R turn · S size · , . turn 15° · K keep · Shift+X delete · Q goes into it"));
+                            self.note(format!("group {n} · G move · R turn · S size · < > turn 15° · ⇧K keep · Shift+X delete · Q goes into it"));
                         } else {
-                            self.note(format!("{n} · G move · R turn · S size · , . turn 15° · K keep · Shift+X delete"));
+                            self.note(format!("{n} · G move · R turn · S size · < > turn 15° · ⇧K keep · Shift+X delete"));
                         }
                     }
                     None => {
@@ -4303,7 +4316,7 @@ mod tests {
         a.key(Key::Esc);
         assert_eq!(a.scene.objects[deck].mesh, before);
         // , turns 15° at once, each round its own foot; Shift+U is redo
-        keys(&mut a, ",");
+        keys(&mut a, "<");
         assert_ne!(a.scene.objects[deck].mesh, before);
         keys(&mut a, "u");
         assert_eq!(a.scene.objects[deck].mesh, before);
@@ -4662,8 +4675,8 @@ mod tests {
         }
         assert_eq!(a.scene.objects[3].mesh, before[3]);
         keys(&mut a, "u");
-        // , turns the group about the foot of the whole group, not each part about its own
-        keys(&mut a, "<");
+        // < turns the group about the foot of the whole group, not each part about its own
+        keys(&mut a, "<<<<<<");
         let leg = a.scene.objects[2].mesh.bounds().center;
         let top = a.scene.objects[1].mesh.bounds();
         assert!(len(sub([leg[0], 0.0, leg[2]], [0.0; 3])) < 1e-9 && (top.size()[2] - 2.0).abs() < 1e-9, "{leg:?} {:?}", top.size());
@@ -5084,7 +5097,7 @@ mod tests {
         let deck = a.scene.objects.iter().position(|o| o.name == "deck").unwrap();
         let c = cell_of(&a, deck);
         click(&mut a, c, false);
-        keys(&mut a, "k");
+        keys(&mut a, "K");
         let id = a.store.items.iter().find(|i| i.name == "deck").unwrap().id.clone();
         assert!(dir.join(format!("{id}.3draft")).exists());
         // 7, find "deck", Enter: the brush; M puts a copy standing on what is under the cross

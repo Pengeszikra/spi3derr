@@ -11,6 +11,7 @@ pub mod desk;
 pub mod demo;
 pub mod edit;
 #[allow(dead_code)]
+pub mod extras;
 pub mod galaxy;
 pub mod gizmo;
 pub mod grouping;

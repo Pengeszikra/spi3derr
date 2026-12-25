@@ -441,6 +441,9 @@ impl App {
             };
             v.push((s.into(), [255, 135, 135]));
         }
+        if self.frozen {
+            v.push((";".into(), [222, 226, 230]));
+        }
         if self.solo.is_some() {
             v.push(("/".into(), [206, 212, 218]));
         }
@@ -451,7 +454,7 @@ impl App {
             v.push(("P".into(), self.scene.palette[self.mat].rgb()));
         }
         if let Some(b) = &self.brush {
-            let n = self.store.get(b).map(|i| i.name.as_str()).unwrap_or("copy");
+            let n = self.store.get(b).map(|i| i.name.as_str()).or(self.imported.as_ref().map(|i| i.2.as_str())).unwrap_or("copy");
             v.push((format!("M {n}"), [233, 196, 106]));
         }
         if self.store_open {

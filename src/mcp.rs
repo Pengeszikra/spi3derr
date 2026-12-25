@@ -713,7 +713,7 @@ fn state(a: &App) -> Json {
 }
 
 /// The view as the terminal shows it (twice as fine, averaged), as a PNG.
-pub fn picture(a: &App, w: usize, h: usize) -> Vec<u8> {
+pub(crate) fn picture(a: &App, w: usize, h: usize) -> Vec<u8> {
     let ss = 2;
     let near = if a.car.is_some() { 0.05 } else { (a.unit * 0.005).max(1e-5) };
     let cam = Camera::new(a.cam.eye, a.cam.yaw, a.cam.pitch, a.lens(w as f64, h as f64), w * ss, h * ss, near);
